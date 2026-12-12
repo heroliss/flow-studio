@@ -469,7 +469,7 @@ test('v7.0.3 single-source version sync (zero stale v6.8/v6.9.0/127.0.2.1) & per
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
     version: string;
   };
-  assert.equal(pkg.version, '7.4.1');
+  assert.equal(pkg.version, '7.4.2');
   assert.equal(FLOW_STUDIO_VERSION, pkg.version);
 
   // 1. Verify zero 127.0.2.1 typo or hardcoded stale server/header versions
@@ -1089,7 +1089,7 @@ test('v7.3.0 hybrid variable-rhythm + 15s-25s+ video continuation (EXTEND_10S): 
 });
 
 test('v7.4.0 DEFAULT_V74_RELATIVITY_300S_BUNDLE: 37 shots / 25 hybrid extended Flow takes, pure geometric physics decoupling, 300.000s WAV zero-RMS silence-canyon split & 37-card ladder harvest', () => {
-  assert.equal(FLOW_STUDIO_VERSION, '7.4.1');
+  assert.equal(FLOW_STUDIO_VERSION, '7.4.2');
   assert.ok(
     BUILTIN_DEMO_BUNDLES.some((b) => b.id === 'demo-cosmos-relativity-v74-300s'),
     'DEFAULT_V74_RELATIVITY_300S_BUNDLE must be registered in BUILTIN_DEMO_BUNDLES'
@@ -1254,7 +1254,7 @@ test('v7.4.1 universal Image<->Video auto-switching across all 5 launch buttons,
   const sidepanelHtml = files.find((f) => f.path === 'sidepanel.html')?.content || '';
   const manifestJson = JSON.parse(files.find((f) => f.path === 'manifest.json')?.content || '{}');
 
-  assert.equal(manifestJson.version, '7.4.1');
+  assert.equal(manifestJson.version, '7.4.2');
   assert.ok(contentJs.includes('const pickBestMediaModeOption = (candidates, targetIsImage, excludeEl) =>'), 'scored media mode picker present');
   assert.ok(contentJs.includes('unwrapClickableToggleTarget'), 'unwraps mat-button-toggle inner button');
   assert.ok(contentJs.includes('const needAutoModeSwitch ='), 'RUN_STEP self-heals mismatched Image/Video mode before safety gate');
@@ -1262,4 +1262,36 @@ test('v7.4.1 universal Image<->Video auto-switching across all 5 launch buttons,
   assert.ok(sidepanelJs.includes('async function ensureStageFlowModeReady(tab, targetMode, stageLabel)'), 'stage & resume buttons share auto mode switcher');
   assert.ok(sidepanelJs.includes("rpAspect.includes('9-16') || rpAspect.includes('9:16')"), 'manual JSON import detects renderPlan.aspectRatioId ar-9-16');
   assert.ok(sidepanelHtml.includes('① 仅跑参考图 (自动切图)') && sidepanelHtml.includes('② 仅跑全片视频 (自动切视)'));
+});
+
+test('v7.4.2 zero-warning first-try Image<->Video mode switching: CDP_PREWARM infobar layout settle before getBoundingClientRect, 3-stage popover opener & silent auto-heal loop', () => {
+  const files = buildUniversalChromeExtensionFiles(DEFAULT_V74_RELATIVITY_300S_BUNDLE.project);
+  const backgroundJs = files.find((f) => f.path === 'background.js')?.content || '';
+  const contentJs = files.find((f) => f.path === 'content.js')?.content || '';
+  const sidepanelJs = files.find((f) => f.path === 'sidepanel.js')?.content || '';
+
+  // 1. background.js pre-warms CDP & waits 240ms after newly attaching debugger so ~40px infobar viewport shift settles
+  assert.ok(backgroundJs.includes("if (msg.type === 'CDP_PREWARM')"), 'background.js exposes CDP_PREWARM');
+  assert.ok(backgroundJs.includes("sendCdp(tabId, 'Page.bringToFront', {})"), 'newly attached debugger brings Flow tab to front');
+  assert.ok(backgroundJs.includes('newlyAttached: true'), 'ensureCdpAttached flags newlyAttached layout shift');
+
+  // 2. content.js awaits ensureCdpViewportReady BEFORE measuring getCenterCoords in smartHardwareOrDomClick & hardwareFillPromptText
+  const clickFnIdx = contentJs.indexOf('async function smartHardwareOrDomClick');
+  assert.ok(clickFnIdx > 0, 'smartHardwareOrDomClick exists');
+  const clickSlice = contentJs.slice(clickFnIdx, clickFnIdx + 420);
+  assert.ok(
+    clickSlice.indexOf('ensureCdpViewportReady(true)') > 0 &&
+      clickSlice.indexOf('ensureCdpViewportReady(true)') < clickSlice.indexOf('getCenterCoords(el)'),
+    'smartHardwareOrDomClick must pre-warm CDP and settle infobar layout BEFORE measuring getCenterCoords(el)'
+  );
+
+  // 3. autoSwitchFlowMediaMode uses 3-stage openModePopoverReliable, clickOverlayOptionReliable, avoidInsertButtons & 2-pass self-healing
+  assert.ok(contentJs.includes('const openModePopoverReliable = async () =>'), '3-stage popover opener present');
+  assert.ok(contentJs.includes('const clickOverlayOptionReliable = async (rawOpt, traceLabel) =>'), 'dual-mode option activator present');
+  assert.ok(contentJs.includes('avoidInsertButtons: true'), 'settings overlay close avoids accidental insert/add buttons');
+
+  // 4. sidepanel.js unifies btnFullPipeline & stage buttons on ensureStageFlowModeReady with silent autoHealAttempt + retry loop
+  assert.ok(sidepanelJs.includes('if (autoHealAttempt < 1)'), 'ensureStageFlowModeReady performs silent auto-heal before showing red banner');
+  assert.ok(sidepanelJs.includes("ensureStageFlowModeReady(tab, 'image', '阶段① 切换图片模式')"), 'btnFullPipeline Phase 1 uses unified self-healing switcher');
+  assert.ok(sidepanelJs.includes("ensureStageFlowModeReady(tab, 'video', '阶段② 切换视频模式')"), 'btnFullPipeline Phase 2 uses unified self-healing switcher');
 });

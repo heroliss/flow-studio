@@ -1,7 +1,7 @@
 // Flow Studio Universal Visual Page Agent v4.1 (Anti-403 Live Signed-URL Refresh, Progressive Auto-Harvest & Precision Extend Engine)
 // 核心支柱：防60s签名过期实时续签防403 + mat-sidenav-content全滚动扫描 + 逐幕即时落盘断点续收 + 真实<video>.duration完工验收
 (function() {
-  const AGENT_VER = '7.4.1';
+  const AGENT_VER = '7.4.2';
   const isFlowStudioWorkbenchFrame = Boolean(
     document.querySelector('meta[name="flow-studio-workbench"]') ||
     document.getElementById('studio-top')
@@ -570,9 +570,24 @@
     });
   }
 
+  // v7.4.2 视口定锚预热：在读取任何底部按钮/输入框 getBoundingClientRect() 前先完成 CDP 挂载与 ~40px 调试横幅重排，
+  // 彻底根治「未挂载前测旧坐标 -> 挂载瞬间视口高度缩减 40px -> 首击落到底部空白区失手需点重试」的竞态 Bug！
+  async function ensureCdpViewportReady(useCdp = true) {
+    if (!useCdp) return { ok: false, cdpAvailable: false };
+    const warm = await askBackground({ type: 'CDP_PREWARM' });
+    if (warm && warm.ok && warm.newlyAttached) {
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      await sleep(80);
+    }
+    return warm || { ok: false, cdpAvailable: false };
+  }
+
   // 优先调用 background 的 CDP 硬件级真实鼠标点击（isTrusted: true），不可用时优雅降级到原生 click()
   async function smartHardwareOrDomClick(el, useCdp = true) {
     if (!el) return false;
+    if (useCdp) {
+      await ensureCdpViewportReady(true);
+    }
     el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
     const c = getCenterCoords(el);
     if (useCdp) {
@@ -1283,7 +1298,8 @@
     return getOpenFloatingOverlays(inputEl).length > 0;
   }
 
-  async function forceClosePickerOverlay(inputEl, triggerBtn, useCdp = true) {
+  async function forceClosePickerOverlay(inputEl, triggerBtn, useCdp = true, closeOpts = {}) {
+    const avoidInsertButtons = Boolean(closeOpts && closeOpts.avoidInsertButtons);
     for (let round = 0; round < 3; round++) {
       const overlays = getOpenFloatingOverlays(inputEl);
       if (overlays.length === 0) return true;
@@ -1293,6 +1309,12 @@
         const actionBtn = queryAllDeep('button, [role="button"]', topOverlay).find((b) => {
           if (!isVisibleBox(b, 16, 16)) return false;
           const t = ((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')).toLowerCase();
+          if (avoidInsertButtons) {
+            return (
+              t.includes('完成') || t.includes('确定') || t.includes('应用') || t.includes('关闭') ||
+              t.includes('done') || t.includes('apply') || t.includes('confirm') || t.includes('close')
+            );
+          }
           return (
             t.includes('完成') || t.includes('确定') || t.includes('添加') || t.includes('插入') ||
             t.includes('应用') || t.includes('关闭') || t.includes('done') || t.includes('apply') ||
@@ -1624,20 +1646,30 @@
       return { ok: true, skipped: true, reason: '未检测到模式胶囊' };
     }
 
-    const beforeInfo = detectCapsuleMediaAndRatio(modeBtn);
     const wantImage = targetMode === 'image';
+    const oppositeMode = wantImage ? 'video' : 'image';
 
-    await smartHardwareOrDomClick(modeBtn, useCdp);
-    await sleep(440);
+    // v7.4.1/v7.4.2 精确控件解包器：解包 mat-button-toggle 内层真实 <button>，确保硬件点击与原生 .click() 直达 Angular 监听节点
+    const unwrapClickableToggleTarget = (el) => {
+      if (!el) return null;
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'mat-button-toggle' && el.querySelector) {
+        const innerBtn = el.querySelector('button');
+        if (innerBtn && isVisibleBox(innerBtn, 14, 12)) return innerBtn;
+      }
+      return el;
+    };
 
     // 收集当前所有打开的 Angular CDK .cdk-overlay-pane 或自定义弹出面板内的全部可交互项
     const queryAllOpenOverlayControls = () => {
-      const overlays = getOpenFloatingOverlays(inputEl);
+      const curInp = autoFindInput(bindings.input) || inputEl;
+      const curModeBtn = autoFindModeCapsuleButton(curInp, bindings.modeBtn) || modeBtn;
+      const overlays = getOpenFloatingOverlays(curInp);
       let roots = overlays.slice();
-      if (roots.length === 0) {
-        const mr = modeBtn.getBoundingClientRect();
+      if (roots.length === 0 && curModeBtn) {
+        const mr = curModeBtn.getBoundingClientRect();
         roots = queryAllDeep('.cdk-overlay-container, div, section, ul').filter((el) => {
-          if (!isVisibleBox(el, 90, 50) || el.contains(inputEl) || el.contains(modeBtn)) return false;
+          if (!isVisibleBox(el, 90, 50) || (curInp && el.contains(curInp)) || el.contains(curModeBtn)) return false;
           const st = window.getComputedStyle(el);
           if (st.position !== 'fixed' && st.position !== 'absolute' && !(el.classList && el.classList.contains('cdk-overlay-container'))) return false;
           const r = el.getBoundingClientRect();
@@ -1652,7 +1684,7 @@
           rt
         );
         for (const n of nodes) {
-          if (!seen.has(n) && isVisibleBox(n, 16, 14) && n !== modeBtn && !isInsideSidenav(n)) {
+          if (!seen.has(n) && isVisibleBox(n, 16, 14) && n !== curModeBtn && !isInsideSidenav(n)) {
             seen.add(n);
             list.push(n);
           }
@@ -1661,26 +1693,60 @@
       return list;
     };
 
-    let controls = queryAllOpenOverlayControls();
-    pushTrace(`打开设置触发器后检出 ${controls.length} 个浮层可点控件`);
-
-    if (controls.length === 0) {
-      if (useCdp) await askBackground({ type: 'CDP_REAL_KEY', key: 'Escape' });
-      dispatchEscapeEverywhere(modeBtn);
-      await sleep(200);
-      const recheck = detectCapsuleMediaAndRatio(autoFindModeCapsuleButton(inputEl, bindings.modeBtn));
-      return { ok: recheck.mode !== (wantImage ? 'video' : 'image'), skipped: true, detected: recheck };
-    }
-
-    // v7.4.1 精确媒体模式打分器：解包 mat-button-toggle 内层 <button>、剔除双标签外层父容器与「图片转视频/首尾帧」干扰项、支持纯图标分段 Tab！
-    const unwrapClickableToggleTarget = (el) => {
-      if (!el) return null;
-      const tag = (el.tagName || '').toLowerCase();
-      if (tag === 'mat-button-toggle' && el.querySelector) {
-        const innerBtn = el.querySelector('button');
-        if (innerBtn && isVisibleBox(innerBtn, 14, 12)) return innerBtn;
+    // v7.4.2 三段式稳态弹层开启器：先完成 CDP 视口定锚再点击；若侧边栏刚夺焦导致首击仅激活窗口未弹菜单，立即无缝衔接原生 .click() 与二次重测点击！
+    const openModePopoverReliable = async () => {
+      if (useCdp) {
+        await ensureCdpViewportReady(true);
       }
-      return el;
+      let items = queryAllOpenOverlayControls();
+      if (items.length > 0) return items;
+
+      for (let tryIdx = 1; tryIdx <= 3; tryIdx++) {
+        const curInp = autoFindInput(bindings.input) || inputEl;
+        const curBtn = autoFindModeCapsuleButton(curInp, bindings.modeBtn) || modeBtn;
+        if (!curBtn) break;
+
+        if (tryIdx === 2) {
+          pushTrace('设置浮层首击未展开，触发 DOM 原生 click() 直通唤醒 Angular 菜单...');
+          try {
+            if (typeof curBtn.click === 'function') curBtn.click();
+          } catch (_e) {}
+        } else {
+          await smartHardwareOrDomClick(curBtn, useCdp);
+        }
+
+        for (let poll = 0; poll < 3; poll++) {
+          await sleep(175);
+          items = queryAllOpenOverlayControls();
+          if (items.length > 0) {
+            pushTrace(`打开设置触发器成功 (try=${tryIdx}, poll=${poll + 1})，检出 ${items.length} 个浮层可点控件`);
+            return items;
+          }
+        }
+      }
+      return queryAllOpenOverlayControls();
+    };
+
+    // v7.4.2 双保险选项激活器：CDP 真实点击后若按钮仍停留在未选中态（如浮层入场微动画或焦点切换），立即对同一按钮补发原生 .click()！
+    const clickOverlayOptionReliable = async (rawOpt, traceLabel) => {
+      const target = unwrapClickableToggleTarget(rawOpt);
+      if (!target) return false;
+      pushTrace(`点击${traceLabel}: ${describeElementShort(target)}`);
+      await smartHardwareOrDomClick(target, useCdp);
+      await sleep(340);
+      if (target.isConnected && !isControlAlreadySelected(target)) {
+        const hostToggle = (target.closest && target.closest('mat-button-toggle, mat-option, mat-chip-option')) || null;
+        if (!hostToggle || !isControlAlreadySelected(hostToggle)) {
+          try {
+            if (typeof target.click === 'function') {
+              target.click();
+              pushTrace(`DOM原生补点确认${traceLabel}: ${describeElementShort(target)}`);
+              await sleep(260);
+            }
+          } catch (_e) {}
+        }
+      }
+      return true;
     };
 
     const pickBestMediaModeOption = (candidates, targetIsImage, excludeEl) => {
@@ -1759,72 +1825,21 @@
       return bestTarget;
     };
 
-    // 步骤 A：切换媒体模式（图片 Nano Banana / Imagen <-> 视频 Veo）
-    if (beforeInfo.mode !== targetMode) {
-      const currentOppositeKeys = wantImage
-        ? ['veo', '视频', 'video', 'videocam', '文本转视频', '文生视频', 'text to video']
-        : ['nano banana', 'banana', 'imagen', '图片', '图像', 'image', '创建图片', 'create image'];
-
-      let mediaOpt = pickBestMediaModeOption(controls, wantImage, null);
-
-      // 若一级面板使用的是模型/模式折叠下拉框（如当前显示 "Veo 3" / "🍌 Nano Banana" / "创建视频" 的 mat-select/combobox），先点开二级下拉框再选！
-      if (!mediaOpt) {
-        const modelDropdownTrigger = controls.find((el) => {
-          const sigText = collectAllElementSignals(el);
-          return currentOppositeKeys.some((kw) => sigText.includes(kw));
-        });
-        if (modelDropdownTrigger) {
-          const trigClick = unwrapClickableToggleTarget(modelDropdownTrigger);
-          pushTrace(`点击二级模型/模式下拉框: ${describeElementShort(trigClick)}`);
-          await smartHardwareOrDomClick(trigClick, useCdp);
-          await sleep(380);
-          controls = queryAllOpenOverlayControls();
-          mediaOpt = pickBestMediaModeOption(controls, wantImage, trigClick);
-        }
-      }
-
-      if (mediaOpt) {
-        pushTrace(`点击媒体模式项 (${targetMode}): ${describeElementShort(mediaOpt)}`);
-        await smartHardwareOrDomClick(mediaOpt, useCdp);
-        await sleep(420);
-        controls = queryAllOpenOverlayControls();
-
-        const checkAfterFirst = detectCapsuleMediaAndRatio(autoFindModeCapsuleButton(autoFindInput(bindings.input), bindings.modeBtn));
-        if (checkAfterFirst.mode !== targetMode && controls.length > 0) {
-          const secondTryOpt = pickBestMediaModeOption(controls, wantImage, mediaOpt);
-          if (secondTryOpt && !isControlAlreadySelected(secondTryOpt)) {
-            pushTrace(`二次确认点击媒体模式子项: ${describeElementShort(secondTryOpt)}`);
-            await smartHardwareOrDomClick(secondTryOpt, useCdp);
-            await sleep(380);
-            controls = queryAllOpenOverlayControls();
-          }
-        }
-      } else if (inputEl) {
-        // 兜底：若设置胶囊面板内无图/视切换项，检查底部输入栏旁是否有独立的「图片/视频」切换按钮
-        const ir = inputEl.getBoundingClientRect();
-        const barBtns = queryAllDeep('button, mat-button-toggle, [role="tab"], [role="button"]').filter((b) => {
-          if (!isVisibleBox(b, 20, 16) || b === modeBtn || isInsideSidenav(b) || isGlobalHeaderOrAccountControl(b)) return false;
-          const br = b.getBoundingClientRect();
-          return Math.abs((br.top + br.height / 2) - (ir.top + ir.height / 2)) < 135;
-        });
-        const barModeOpt = pickBestMediaModeOption(barBtns, wantImage, modeBtn);
-        if (barModeOpt) {
-          pushTrace(`点击底部输入栏独立模式切换项: ${describeElementShort(barModeOpt)}`);
-          await smartHardwareOrDomClick(barModeOpt, useCdp);
-          await sleep(400);
-          controls = queryAllOpenOverlayControls();
-        }
-      }
-    }
-
-    // 步骤 B：切换画幅比例（v3.3 精确比例打分器：严格锁定 16:9，明确排除 "21:9 电影宽屏" / 4:3 / 1:1 等干扰项！）
     const pickBestAspectRatioOption = (candidates, wantRatio, excludeEl) => {
       let bestEl = null;
       let bestScore = 0;
-      for (const el of candidates) {
-        if (!el || el === excludeEl) continue;
-        const sigText = collectAllElementSignals(el);
-        const visText = ((el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+      for (const rawEl of candidates) {
+        if (!rawEl || rawEl === excludeEl) continue;
+        if (rawEl.querySelectorAll) {
+          const subTabs = rawEl.querySelectorAll('mat-button-toggle, [role="tab"], [role="radio"], mat-option, [role="menuitemradio"]');
+          if (subTabs.length >= 2) continue;
+        }
+        const hostToggle = (rawEl.closest && rawEl.closest('mat-button-toggle')) || rawEl;
+        const clickEl = unwrapClickableToggleTarget(rawEl);
+        if (!clickEl || clickEl === excludeEl) continue;
+
+        const sigText = (' ' + collectAllElementSignals(hostToggle) + ' ' + collectAllElementSignals(clickEl) + ' ').toLowerCase();
+        const visText = ((hostToggle.textContent || '') + ' ' + (clickEl.getAttribute('aria-label') || '') + ' ' + (hostToggle.getAttribute('aria-label') || '')).toLowerCase();
         // 触发器标题如 "宽高比：1:1" 属于折叠入口而非目标选项
         if ((visText.includes('宽高比：') || visText.includes('长宽比：') || visText.includes('aspect ratio:')) && !visText.includes(wantRatio)) {
           continue;
@@ -1859,73 +1874,157 @@
         }
         if (score > bestScore) {
           bestScore = score;
-          bestEl = el;
+          bestEl = clickEl;
         }
       }
       return bestEl;
     };
 
-    const midModeBtn = autoFindModeCapsuleButton(autoFindInput(bindings.input) || inputEl, bindings.modeBtn);
-    const midInfo = detectCapsuleMediaAndRatio(midModeBtn || modeBtn);
-    if (aspectRatio && (beforeInfo.mode !== targetMode || midInfo.ratio !== aspectRatio)) {
-      // 若上一步切换图片/视频后菜单自动收起或重绘，重新点开一次设置触发器以锁定目标画幅（如 9:16）
+    let afterInfo = detectCapsuleMediaAndRatio(modeBtn);
+
+    for (let pass = 1; pass <= 2; pass++) {
+      const passBtn = autoFindModeCapsuleButton(autoFindInput(bindings.input) || inputEl, bindings.modeBtn) || modeBtn;
+      const beforeInfo = detectCapsuleMediaAndRatio(passBtn);
+
+      let controls = await openModePopoverReliable();
       if (controls.length === 0) {
-        const freshModeBtn = autoFindModeCapsuleButton(inputEl, bindings.modeBtn);
-        if (freshModeBtn) {
-          await smartHardwareOrDomClick(freshModeBtn, useCdp);
-          await sleep(400);
+        pushTrace(`第${pass}轮打开设置触发器后未检出浮层控件`);
+        if (useCdp) await askBackground({ type: 'CDP_REAL_KEY', key: 'Escape' });
+        dispatchEscapeEverywhere(passBtn);
+        await sleep(200);
+        afterInfo = detectCapsuleMediaAndRatio(autoFindModeCapsuleButton(autoFindInput(bindings.input) || inputEl, bindings.modeBtn));
+        if (pass === 1 && (afterInfo.mode === oppositeMode || (aspectRatio && afterInfo.ratio !== 'unknown' && afterInfo.ratio !== aspectRatio))) {
+          continue;
+        }
+        break;
+      }
+
+      // 步骤 A：切换媒体模式（图片 Nano Banana / Imagen <-> 视频 Veo）
+      if (beforeInfo.mode !== targetMode) {
+        const currentOppositeKeys = wantImage
+          ? ['veo', '视频', 'video', 'videocam', '文本转视频', '文生视频', 'text to video']
+          : ['nano banana', 'banana', 'imagen', '图片', '图像', 'image', '创建图片', 'create image'];
+
+        let mediaOpt = pickBestMediaModeOption(controls, wantImage, null);
+
+        // 若一级面板使用的是模型/模式折叠下拉框（如当前显示 "Veo 3" / "🍌 Nano Banana" / "创建视频" 的 mat-select/combobox），先点开二级下拉框再选！
+        if (!mediaOpt) {
+          const modelDropdownTrigger = controls.find((el) => {
+            const sigText = collectAllElementSignals(el);
+            return currentOppositeKeys.some((kw) => sigText.includes(kw));
+          });
+          if (modelDropdownTrigger) {
+            const trigClick = unwrapClickableToggleTarget(modelDropdownTrigger);
+            await clickOverlayOptionReliable(trigClick, '二级模型/模式下拉框');
+            controls = queryAllOpenOverlayControls();
+            mediaOpt = pickBestMediaModeOption(controls, wantImage, trigClick);
+          }
+        }
+
+        if (mediaOpt) {
+          await clickOverlayOptionReliable(mediaOpt, `媒体模式项 (${targetMode})`);
+          controls = queryAllOpenOverlayControls();
+
+          const checkAfterFirst = detectCapsuleMediaAndRatio(autoFindModeCapsuleButton(autoFindInput(bindings.input) || inputEl, bindings.modeBtn));
+          if (checkAfterFirst.mode !== targetMode && controls.length > 0) {
+            const secondTryOpt = pickBestMediaModeOption(controls, wantImage, mediaOpt);
+            if (secondTryOpt && !isControlAlreadySelected(secondTryOpt)) {
+              await clickOverlayOptionReliable(secondTryOpt, '媒体模式二级确认项');
+              controls = queryAllOpenOverlayControls();
+            }
+          }
+        } else {
+          const curInp = autoFindInput(bindings.input) || inputEl;
+          if (curInp) {
+            // 兜底：若设置胶囊面板内无图/视切换项，检查底部输入栏旁是否有独立的「图片/视频」切换按钮
+            const ir = curInp.getBoundingClientRect();
+            const barBtns = queryAllDeep('button, mat-button-toggle, [role="tab"], [role="button"]').filter((b) => {
+              if (!isVisibleBox(b, 20, 16) || b === passBtn || isInsideSidenav(b) || isGlobalHeaderOrAccountControl(b)) return false;
+              const br = b.getBoundingClientRect();
+              return Math.abs((br.top + br.height / 2) - (ir.top + ir.height / 2)) < 135;
+            });
+            const barModeOpt = pickBestMediaModeOption(barBtns, wantImage, passBtn);
+            if (barModeOpt) {
+              await clickOverlayOptionReliable(barModeOpt, '底部输入栏独立模式切换项');
+              controls = queryAllOpenOverlayControls();
+            }
+          }
+        }
+      }
+
+      // 步骤 B：切换画幅比例（严格锁定 9:16 或 16:9，明确排除 "21:9 电影宽屏" / 4:3 / 1:1 等干扰项！）
+      const midModeBtn = autoFindModeCapsuleButton(autoFindInput(bindings.input) || inputEl, bindings.modeBtn);
+      const midInfo = detectCapsuleMediaAndRatio(midModeBtn || passBtn);
+      if (aspectRatio && (beforeInfo.mode !== targetMode || midInfo.ratio !== aspectRatio)) {
+        if (controls.length === 0) {
+          controls = await openModePopoverReliable();
+        }
+
+        let ratioOpt = pickBestAspectRatioOption(controls, aspectRatio, null);
+
+        if (!ratioOpt) {
+          const otherRatioKeys = ['宽高比', '长宽比', 'aspect', 'crop_square', '1:1', '21:9', '4:3', '3:4', '方形', '正方形', 'square', '比例', '画幅', 'crop_portrait', 'crop_landscape', '9:16', '16:9'];
+          const ratioDropdownTrigger = controls.find((el) => {
+            const sigText = collectAllElementSignals(el);
+            return otherRatioKeys.some((k) => sigText.includes(k));
+          });
+          if (ratioDropdownTrigger) {
+            const ratioTrigEl = unwrapClickableToggleTarget(ratioDropdownTrigger);
+            await clickOverlayOptionReliable(ratioTrigEl, '二级画幅下拉框');
+            controls = queryAllOpenOverlayControls();
+            ratioOpt = pickBestAspectRatioOption(controls, aspectRatio, ratioTrigEl);
+          }
+        }
+
+        if (ratioOpt && !isControlAlreadySelected(ratioOpt)) {
+          await clickOverlayOptionReliable(ratioOpt, `目标画幅项 (${aspectRatio})`);
           controls = queryAllOpenOverlayControls();
         }
       }
 
-      let ratioOpt = pickBestAspectRatioOption(controls, aspectRatio, null);
-
-      // 若一级面板中画幅是折叠下拉框（如当前显示 "宽高比：1:1" / crop_square / 21:9），先点开它再精确选 16:9！
-      if (!ratioOpt) {
-        const otherRatioKeys = ['宽高比', '长宽比', 'aspect', 'crop_square', '1:1', '21:9', '4:3', '3:4', '方形', '正方形', 'square', '比例', '画幅', 'crop_portrait', 'crop_landscape', '9:16', '16:9'];
-        const ratioDropdownTrigger = controls.find((el) => {
-          const sigText = collectAllElementSignals(el);
-          return otherRatioKeys.some((k) => sigText.includes(k));
+      // 步骤 C：视频模式下尽量切为 15 秒（兼容 15秒 / 15 秒 / 15s）
+      if (!wantImage && controls.length > 0) {
+        const durOpt = controls.find((el) => {
+          const t = (el.textContent || '').replace(/\s+/g, '').toLowerCase();
+          return t === '15秒' || t === '15s' || t === '15sec';
         });
-        if (ratioDropdownTrigger) {
-          pushTrace(`点击二级画幅下拉框: ${describeElementShort(ratioDropdownTrigger)}`);
-          await smartHardwareOrDomClick(ratioDropdownTrigger, useCdp);
-          await sleep(380);
-          controls = queryAllOpenOverlayControls();
-          ratioOpt = pickBestAspectRatioOption(controls, aspectRatio, ratioDropdownTrigger);
+        if (durOpt && !isControlAlreadySelected(durOpt)) {
+          await clickOverlayOptionReliable(durOpt, '15秒时长项');
         }
       }
 
-      if (ratioOpt && !isControlAlreadySelected(ratioOpt)) {
-        pushTrace(`点击目标画幅项 (${aspectRatio}): ${describeElementShort(ratioOpt)}`);
-        await smartHardwareOrDomClick(ratioOpt, useCdp);
-        await sleep(300);
-        controls = queryAllOpenOverlayControls();
+      // 彻底关闭所有展开的设置浮层（avoidInsertButtons: true 防止误点无关添加按钮）
+      const closeInp = autoFindInput(bindings.input) || inputEl;
+      const closeBtn = autoFindModeCapsuleButton(closeInp, bindings.modeBtn) || passBtn;
+      if (isPickerOverlayOpen(closeInp)) {
+        await forceClosePickerOverlay(closeInp, closeBtn, useCdp, { avoidInsertButtons: true });
+      }
+
+      // v7.4.2 胶囊异步渲染落定轮询：等待 Angular Material 关闭浮层后刷新胶囊文字与图标（最快 150ms 即刻返回）
+      for (let settle = 0; settle < 4; settle++) {
+        await sleep(150);
+        const latestBtn = autoFindModeCapsuleButton(autoFindInput(bindings.input) || inputEl, bindings.modeBtn);
+        afterInfo = detectCapsuleMediaAndRatio(latestBtn);
+        const modeReady = afterInfo.mode !== oppositeMode && (afterInfo.mode === targetMode || afterInfo.mode === 'unknown');
+        const ratioReady = !aspectRatio || afterInfo.ratio === aspectRatio || afterInfo.ratio === 'unknown';
+        if (modeReady && ratioReady) break;
+      }
+
+      pushTrace(`模式切换第${pass}轮复核: mode=${afterInfo.mode}, ratio=${afterInfo.ratio}, raw="${afterInfo.rawText}"`);
+      const stillMismatch =
+        afterInfo.mode === oppositeMode ||
+        (Boolean(aspectRatio) && afterInfo.ratio !== 'unknown' && afterInfo.ratio !== aspectRatio);
+      if (!stillMismatch) break;
+      if (pass === 1) {
+        pushTrace('首次切模后胶囊尚未同步到位，自动执行第2轮无感校准切模...');
+        await sleep(220);
       }
     }
 
-    // 步骤 C：视频模式下尽量切为 15 秒（兼容 15秒 / 15 秒 / 15s）
-    if (!wantImage) {
-      const durOpt = controls.find((el) => {
-        const t = (el.textContent || '').replace(/\s+/g, '').toLowerCase();
-        return t === '15秒' || t === '15s' || t === '15sec';
-      });
-      if (durOpt && !isControlAlreadySelected(durOpt)) {
-        await smartHardwareOrDomClick(durOpt, useCdp);
-        await sleep(240);
-      }
-    }
-
-    // 务必彻底关闭所有展开的设置浮层（绝不允许悬停遮挡右侧「开始生成」发送键！）
-    if (isPickerOverlayOpen(inputEl)) {
-      await forceClosePickerOverlay(inputEl, modeBtn, useCdp);
-      await sleep(220);
-    }
-
-    const afterBtn = autoFindModeCapsuleButton(autoFindInput(bindings.input), bindings.modeBtn);
-    const afterInfo = detectCapsuleMediaAndRatio(afterBtn);
-    pushTrace(`模式切换后复核: mode=${afterInfo.mode}, ratio=${afterInfo.ratio}, raw="${afterInfo.rawText}"`);
-    return { ok: true, skipped: false, detected: afterInfo };
+    const finalOk =
+      afterInfo.mode !== oppositeMode &&
+      (!aspectRatio || afterInfo.ratio === 'unknown' || afterInfo.ratio === aspectRatio);
+    return { ok: finalOk, skipped: false, detected: afterInfo };
   }
 
   async function clearAttachedIngredientChips(inputEl, useCdp = true, isExtendContext = false) {
@@ -3538,6 +3637,9 @@
 
   // 使用 CDP 硬件级真实鼠标点焦 + 原生 Input.insertText 写入提示词（彻底解决侧边栏夺焦与富文本不点亮发送键）
   async function hardwareFillPromptText(rawTarget, text, useCdp = true) {
+    if (useCdp) {
+      await ensureCdpViewportReady(true);
+    }
     let el = rawTarget;
     el.scrollIntoView({ block: 'center', behavior: 'instant' });
     const rect = el.getBoundingClientRect();

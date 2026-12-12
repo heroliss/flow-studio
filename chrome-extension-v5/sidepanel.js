@@ -1,5 +1,5 @@
-const SIDEPANEL_VER = '7.4.1';
-const EXPECTED_AGENT_VER = '7.4.1';
+const SIDEPANEL_VER = '7.4.2';
+const EXPECTED_AGENT_VER = '7.4.2';
 const elTopVerBadge = document.getElementById('sp-ver-badge');
 if (elTopVerBadge) elTopVerBadge.textContent = 'v' + SIDEPANEL_VER + ' Gemini×Win11无痕防漏枢纽';
 const DEFAULT_PROJECT = {
@@ -2878,36 +2878,62 @@ if (btnRequeueFastSuspects) {
   };
 }
 
-// v7.4.1 统一前置模式与画幅自动切换器（供分步生图、分步生视频、断点续跑与全链路共用）
+// v7.4.2 统一前置模式与画幅零警告自愈切换器（全链路、分步①生图、分步②生视频、断点续跑 100% 共用）
 async function ensureStageFlowModeReady(tab, targetMode, stageLabel) {
   if (!tab || !tab.id || !tab.url) return true;
+  try {
+    const freshTab = await chrome.tabs.get(tab.id);
+    if (freshTab && !freshTab.active) {
+      await chrome.tabs.update(tab.id, { active: true });
+      await sleep(200);
+    }
+  } catch (_e) {}
+
   const ready = await ensureContentAgentReady(tab.id);
   if (!ready) return false;
   const host = new URL(tab.url).hostname;
-  const bindings = await getBindingsForHost(host);
-  const macros = await getMacrosForHost(host);
-  const aspectRatio = (document.getElementById('sel-aspect') && document.getElementById('sel-aspect').value) || project.aspectRatio || '16:9';
   const useCdp = isCdpEnabled();
-  const macroSteps = targetMode === 'image' ? (macros.switchToImage || null) : (macros.switchToVideo || null);
-
-  setMicroStepVisual('mode_gate', 'active');
-  appendFlightLog('INFO', 'MODE', `${targetMode === 'image' ? '🎨' : '🎬'} [${stageLabel}] 正在自动确认/切换【${targetMode === 'image' ? '图片' : '视频'} · ${aspectRatio}】模式...`);
-  const sw = await sendTabMsgReliable(tab.id, {
-    type: 'SWITCH_FLOW_MODE',
-    targetMode,
-    aspectRatio,
-    bindings,
-    recordedMacro: macroSteps,
-    useCdp
-  });
-  await sleep(360);
-  const det = (sw && sw.detected) || { mode: 'unknown', ratio: 'unknown', rawText: '' };
-  updateTelemetryHUD({ detectedMode: det });
-
   const oppositeMode = targetMode === 'image' ? 'video' : 'image';
-  const modeWrong = det.mode === oppositeMode;
-  const ratioWrong = det.ratio !== 'unknown' && det.ratio !== aspectRatio;
-  if (modeWrong || ratioWrong) {
+  let autoHealAttempt = 0;
+
+  while (autoRunning) {
+    const bindings = await getBindingsForHost(host);
+    const macros = await getMacrosForHost(host);
+    const aspectRatio = (document.getElementById('sel-aspect') && document.getElementById('sel-aspect').value) || project.aspectRatio || '16:9';
+    const macroSteps = targetMode === 'image' ? (macros.switchToImage || null) : (macros.switchToVideo || null);
+
+    setMicroStepVisual('mode_gate', 'active');
+    if (autoHealAttempt === 0) {
+      appendFlightLog('INFO', 'MODE', `${targetMode === 'image' ? '🎨' : '🎬'} [${stageLabel}] 正在自动确认/切换【${targetMode === 'image' ? '图片' : '视频'} · ${aspectRatio}】模式...`);
+    }
+    const sw = await sendTabMsgReliable(tab.id, {
+      type: 'SWITCH_FLOW_MODE',
+      targetMode,
+      aspectRatio,
+      bindings,
+      recordedMacro: macroSteps,
+      useCdp
+    });
+    await sleep(260);
+    const det = (sw && sw.detected) || { mode: 'unknown', ratio: 'unknown', rawText: '' };
+    updateTelemetryHUD({ detectedMode: det });
+
+    const modeWrong = det.mode === oppositeMode;
+    const ratioWrong = det.ratio !== 'unknown' && det.ratio !== aspectRatio;
+    if (!modeWrong && !ratioWrong) {
+      setMicroStepVisual('mode_gate', 'done');
+      return true;
+    }
+
+    // 第一道静默自愈防线：若因调试横幅刚挂载或侧边栏焦点切换导致首轮未生效，自动清场并无感重试 1 次，绝不贸然弹红色警告打断用户！
+    if (autoHealAttempt < 1) {
+      autoHealAttempt++;
+      appendFlightLog('WARN', 'HEAL', `检测到 [${stageLabel}] 首轮切模尚未就位 (${det.rawText || det.mode})，正在自动校准焦点并无感重试切换...`, false);
+      await sendTabMsgReliable(tab.id, { type: 'FORCE_CLOSE_OVERLAYS', bindings, useCdp });
+      await sleep(320);
+      continue;
+    }
+
     const reasonText = modeWrong
       ? `网页当前仍处于【${det.mode === 'video' ? '视频' : '图片'}模式 (${det.rawText})】，请切至${targetMode === 'image' ? '图片' : '视频'}模式（或用上方🔴示教录制一次）`
       : `当前画幅仍为【${det.ratio} (${det.rawText})】而非目标 ${aspectRatio}`;
@@ -2919,8 +2945,14 @@ async function ensureStageFlowModeReady(tab, targetMode, stageLabel) {
       errorMessage: reasonText
     });
     if (!autoRunning || decision === 'abort') return false;
+    if (decision === 'manual_done' || decision === 'skip') {
+      setMicroStepVisual('mode_gate', 'done');
+      return true;
+    }
+    // 用户点击「↻ 修复后原地重试本条」时立即回到循环顶部重新执行自动切模并强校验！
+    autoHealAttempt = 0;
   }
-  return true;
+  return false;
 }
 
 // 断点续跑按钮：自动按当前队列切换图/视模式，直接跳到第一个未完成或失败的条目继续跑，绝不重复消耗点数！
@@ -3082,38 +3114,10 @@ btnFullPipeline.onclick = async () => {
   const ings = project.ingredients || [];
   const missingIngIdx = ings.findIndex((i) => !learnedIngredientUrls[i.id]);
   if (ings.length > 0 && missingIngIdx >= 0) {
-    setMicroStepVisual('mode_gate', 'active');
-    appendFlightLog('INFO', 'MODE', `🎨 正在确认/切换【图片 · ${aspectRatio}】模式...`);
-    const sw1 = await sendTabMsgReliable(tab.id, {
-      type: 'SWITCH_FLOW_MODE',
-      targetMode: 'image',
-      aspectRatio,
-      bindings,
-      recordedMacro: macros.switchToImage || null,
-      useCdp
-    });
-    await sleep(400);
-
-    const det1 = (sw1 && sw1.detected) || { mode: 'unknown', ratio: 'unknown', rawText: '' };
-    updateTelemetryHUD({ detectedMode: det1 });
-    const modeWrong1 = det1.mode === 'video';
-    const ratioWrong1 = det1.ratio !== 'unknown' && det1.ratio !== aspectRatio;
-
-    if (modeWrong1 || ratioWrong1) {
-      const reasonText = modeWrong1
-        ? `网页仍处于【视频模式 (${det1.rawText})】，未进入图片模式`
-        : `图片画幅仍处于【${det1.ratio} (${det1.rawText})】而非目标 ${aspectRatio}`;
-      const decision1 = await promptErrorRecoveryAction({
-        itemUid: 'ing_mode_switch',
-        itemLabel: '阶段① 切换图片模式',
-        microStep: 'mode_gate',
-        errorCode: modeWrong1 ? 'MODE_MISMATCH' : 'RATIO_MISMATCH',
-        errorMessage: reasonText
-      });
-      if (!autoRunning || decision1 === 'abort') {
-        stopAllActiveRuns('');
-        return;
-      }
+    const okImgMode = await ensureStageFlowModeReady(tab, 'image', '阶段① 切换图片模式');
+    if (!autoRunning || !okImgMode) {
+      stopAllActiveRuns('');
+      return;
     }
 
     cursor = missingIngIdx;
@@ -3124,38 +3128,15 @@ btnFullPipeline.onclick = async () => {
     }
   }
 
-  setMicroStepVisual('mode_gate', 'active');
-  appendFlightLog(
-    'INFO',
-    'MODE',
-    ings.length === 0
-      ? `🎬 本片采用「零参考图纯文生科学分镜」，免生图直接切换至【视频 · ${aspectRatio} · 15秒】模式...`
-      : `🎬 参考图全部就绪！正在切换至【视频 · ${aspectRatio} · 15秒】模式...`
-  );
-  const sw2 = await sendTabMsgReliable(tab.id, {
-    type: 'SWITCH_FLOW_MODE',
-    targetMode: 'video',
-    aspectRatio,
-    bindings,
-    recordedMacro: macros.switchToVideo || null,
-    useCdp
-  });
-  await sleep(600);
-
-  const det2 = (sw2 && sw2.detected) || { mode: 'unknown', ratio: 'unknown', rawText: '' };
-  updateTelemetryHUD({ detectedMode: det2 });
-  if (det2.mode === 'image' || (det2.ratio !== 'unknown' && det2.ratio !== aspectRatio)) {
-    const decision2 = await promptErrorRecoveryAction({
-      itemUid: 'vid_mode_switch',
-      itemLabel: '阶段② 切换视频模式',
-      microStep: 'mode_gate',
-      errorCode: det2.mode === 'image' ? 'MODE_MISMATCH' : 'RATIO_MISMATCH',
-      errorMessage: `当前设置触发器仍为【${det2.rawText || det2.mode}】，需切回视频 · ${aspectRatio}`
-    });
-    if (!autoRunning || decision2 === 'abort') {
-      stopAllActiveRuns('');
-      return;
-    }
+  if (ings.length === 0) {
+    appendFlightLog('INFO', 'MODE', `🎬 本片采用「零参考图纯文生分镜」，免生图直接切换至【视频 · ${aspectRatio} · 15秒】模式...`, false);
+  } else {
+    appendFlightLog('OK', 'MODE', `🎬 参考图全部就绪！正在自动切回【视频 · ${aspectRatio} · 15秒】模式...`, false);
+  }
+  const okVidMode = await ensureStageFlowModeReady(tab, 'video', '阶段② 切换视频模式');
+  if (!autoRunning || !okVidMode) {
+    stopAllActiveRuns('');
+    return;
   }
 
   // v6.9 防重发首镜与双任务错位保护：若刚点过停止又立即点启动，Google Flow 云端可能仍有上一轮在途渲染占位卡 (isGenerating=true)

@@ -50,7 +50,7 @@ async function ensureCdpAttached(tabId) {
   try {
     await sendCdp(tabId, 'Runtime.evaluate', { expression: '1', returnByValue: true });
     attachedTabs.add(tabId);
-    return { ok: true, alreadyAttached: true };
+    return { ok: true, alreadyAttached: true, newlyAttached: false };
   } catch (_probeErr) {
     attachedTabs.delete(tabId);
   }
@@ -67,7 +67,13 @@ async function ensureCdpAttached(tabId) {
         return;
       }
       attachedTabs.add(tabId);
-      resolve({ ok: true });
+      try {
+        await sendCdp(tabId, 'Page.bringToFront', {});
+      } catch (_e) {}
+      // v7.4.2 视口定锚铁律：首次挂载 chrome.debugger 时浏览器顶部会弹出 ~40px 调试提示横幅并压缩 WebContents 视口高度，
+      // 必须先等待 240ms 让顶部横幅与底部 fixed 输入栏（设置触发器/+/发送键）重排彻底稳定，再允许 content.js 测量坐标！
+      await wait(240);
+      resolve({ ok: true, alreadyAttached: false, newlyAttached: true });
     });
   });
 }
@@ -1336,7 +1342,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         chrome.storage.local.set({ lastStudioWorkbenchUrlV40: msg.url });
       }
     }
-    sendResponse({ ok: true, version: '7.4.1' });
+    sendResponse({ ok: true, version: '7.4.2' });
     return true;
   }
 
@@ -1382,7 +1388,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const flowTab = await findOpenFlowGeneratorTab(null);
       sendResponse({
         ok: true,
-        version: '7.4.1',
+        version: '7.4.2',
         hasFlowTab: Boolean(flowTab),
         flowTabId: flowTab ? flowTab.id : null,
         flowTabTitle: flowTab ? (flowTab.title || 'Google Flow') : '',
@@ -1680,6 +1686,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     detachCdpIfAttached(targetTabId)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  if (msg.type === 'CDP_PREWARM') {
+    ensureCdpAttached(targetTabId)
+      .then((att) =>
+        sendResponse({
+          ok: Boolean(att && att.ok),
+          cdpAvailable: Boolean(att && att.ok),
+          alreadyAttached: Boolean(att && att.alreadyAttached),
+          newlyAttached: Boolean(att && att.newlyAttached),
+          reason: att && att.reason,
+          error: att && att.error
+        })
+      )
+      .catch((err) => sendResponse({ ok: false, cdpAvailable: false, error: err.message }));
     return true;
   }
 

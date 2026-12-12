@@ -499,11 +499,25 @@ export default function App() {
       });
       setNarrationItems((prev) => {
         prev.forEach((old) => {
-          if (old.id.startsWith('tts-zh-')) {
-            URL.revokeObjectURL(old.objectUrl);
-          }
+          if (old.objectUrl.startsWith('blob:')) URL.revokeObjectURL(old.objectUrl);
         });
-        return prev.filter((old) => !old.id.startsWith('tts-zh-'));
+        narrationItemsRef.current = [];
+        return [];
+      });
+      setMotifAudioMap((prev) => {
+        Object.values(prev).forEach((item) => {
+          if (item?.objectUrl?.startsWith('blob:')) URL.revokeObjectURL(item.objectUrl);
+        });
+        motifAudioMapRef.current = {};
+        return {};
+      });
+      setBgmItem((prev) => {
+        if (prev?.objectUrl?.startsWith('blob:')) URL.revokeObjectURL(prev.objectUrl);
+        return null;
+      });
+      setBgmPartBItem((prev) => {
+        if (prev?.objectUrl?.startsWith('blob:')) URL.revokeObjectURL(prev.objectUrl);
+        return null;
       });
       setTtsStatus((prev) => ({
         ...prev,
@@ -513,6 +527,9 @@ export default function App() {
         currentLabel: '',
         error: null,
       }));
+      setTimeout(() => {
+        tryAutoMountProjectAudioRef.current?.(project, true).catch(() => {});
+      }, 60);
     }
   }, [project]);
 
@@ -2104,7 +2121,10 @@ export default function App() {
 
       if (enriched.renderPlan) {
         const rp = enriched.renderPlan;
-        if (rp.visualStyleId || rp.aspectRatioId) {
+        const hasHybridExtend =
+          enriched.shots.some((s) => s.flowAction === 'EXTEND_10S') &&
+          enriched.shots.some((s) => s.flowAction === 'INDEPENDENT');
+        if (rp.visualStyleId || rp.aspectRatioId || hasHybridExtend) {
           setSelection((prev) => ({
             ...prev,
             ...(rp.visualStyleId && presets.visualStyles.some((v) => v.id === rp.visualStyleId)
@@ -2113,6 +2133,7 @@ export default function App() {
             ...(rp.aspectRatioId && presets.aspectRatios.some((a) => a.id === rp.aspectRatioId)
               ? { aspectRatioId: rp.aspectRatioId }
               : {}),
+            ...(hasHybridExtend ? { flowStrategyId: 'fs-hybrid-variable-extend' } : {}),
           }));
         }
         const userAlreadyTunedTitleThisProj =

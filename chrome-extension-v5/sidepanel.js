@@ -1,5 +1,5 @@
-const SIDEPANEL_VER = '7.3.0';
-const EXPECTED_AGENT_VER = '7.3.0';
+const SIDEPANEL_VER = '7.4.1';
+const EXPECTED_AGENT_VER = '7.4.1';
 const elTopVerBadge = document.getElementById('sp-ver-badge');
 if (elTopVerBadge) elTopVerBadge.textContent = 'v' + SIDEPANEL_VER + ' Gemini×Win11无痕防漏枢纽';
 const DEFAULT_PROJECT = {
@@ -1321,12 +1321,12 @@ function refreshQueueDropdownLabels() {
   selQueue.options[1].textContent = `视图：② 分镜视频 (${shotLen}镜)`;
   if (btnRunIngOnly) {
     btnRunIngOnly.textContent = ingLen > 0
-      ? `① 仅跑参考图 (${ingLen}张 · 硬锁生图)`
+      ? `① 仅跑参考图 (${ingLen}张 · 自动切图)`
       : '① 零参考图模式 (免生图)';
     btnRunIngOnly.disabled = ingLen === 0;
     btnRunIngOnly.style.opacity = ingLen === 0 ? '0.45' : '1';
   }
-  btnRunVidOnly.textContent = `② 仅跑全片视频 (${shotLen}镜 · 硬锁视频)`;
+  btnRunVidOnly.textContent = `② 仅跑全片视频 (${shotLen}镜 · 自动切视)`;
   if (ingLen === 0 && queueMode === 'ingredients') {
     queueMode = 'shots';
     selQueue.value = 'shots';
@@ -1450,6 +1450,12 @@ function applyIncomingProjectLive(newProj, sourceTag) {
   if (project.aspectRatio) {
     const selAsp = document.getElementById('sel-aspect');
     if (selAsp) selAsp.value = project.aspectRatio === '9:16' ? '9:16' : '16:9';
+  }
+  if (!isSameProj) {
+    const hasIngs = Array.isArray(project.ingredients) && project.ingredients.length > 0;
+    queueMode = hasIngs ? 'ingredients' : 'shots';
+    const selQ = document.getElementById('sel-queue-type');
+    if (selQ) selQ.value = queueMode;
   }
   refreshQueueDropdownLabels();
   renderUI();
@@ -1791,10 +1797,16 @@ document.getElementById('btn-save-json').onclick = () => {
     const raw = document.getElementById('ta-json').value.trim().replace(/^```(?:json)?/i, '').replace(/```$/i, '');
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed.shots)) throw new Error('缺少 shots 数组');
+    const rpAspect = String((parsed.renderPlan && parsed.renderPlan.aspectRatioId) || parsed.aspectRatio || '');
+    const firstShotPrompt = String((parsed.shots[0] && (parsed.shots[0].flowPromptEn || parsed.shots[0].promptEn)) || '');
+    const firstIngPrompt = String((parsed.ingredients && parsed.ingredients[0] && (parsed.ingredients[0].imagePromptEn || parsed.ingredients[0].promptEn)) || '');
+    const isPortrait916 =
+      rpAspect.includes('9-16') || rpAspect.includes('9:16') ||
+      firstShotPrompt.includes('9:16') || firstIngPrompt.includes('9:16');
     project = {
       projectId: parsed.projectId || parsed.title || 'custom-proj',
       title: parsed.title || '导入工程',
-      aspectRatio: (parsed.shots[0] && parsed.shots[0].flowPromptEn && parsed.shots[0].flowPromptEn.includes('9:16')) ? '9:16' : '16:9',
+      aspectRatio: isPortrait916 ? '9:16' : '16:9',
       totalDurationSec: parsed.totalDurationSec || 60,
       ingredients: (parsed.ingredients || []).map((i, idx) => ({
         id: i.id,
@@ -1825,9 +1837,14 @@ document.getElementById('btn-save-json').onclick = () => {
     lastGeneratedVideoUrl = '';
     persistLearnedIngUrls();
     persistCheckpointLedger();
+    const selAsp = document.getElementById('sel-aspect');
+    if (selAsp) selAsp.value = project.aspectRatio === '9:16' ? '9:16' : '16:9';
+    queueMode = (project.ingredients && project.ingredients.length > 0) ? 'ingredients' : 'shots';
+    const selQueue = document.getElementById('sel-queue-type');
+    if (selQueue) selQueue.value = queueMode;
     document.getElementById('import-box').style.display = 'none';
     refreshQueueDropdownLabels();
-    appendFlightLog('OK', 'PROJ', '✅ 已载入新剧本工程：' + project.title);
+    appendFlightLog('OK', 'PROJ', `✅ 已载入新剧本工程：《${project.title}》（已自动同步画幅 ${project.aspectRatio} · ${project.ingredients.length} 张参考图 + ${project.shots.length} 镜视频）`);
     renderUI();
   } catch (err) {
     appendFlightLog('ERR', 'PROJ', 'JSON 格式有误：' + err.message);
@@ -2225,6 +2242,9 @@ async function executeSingleItem(tab, bindings, macros, itemMode, item, idx, ste
   setMicroStepVisual(effectiveIsExtend || autoPickIngredients ? 'prep_context' : 'fill_prompt', 'active');
 
   const knownIngredientUrls = Object.values(learnedIngredientUrls || {}).filter(Boolean);
+  const recordedModeMacro = expectedMediaType === 'image'
+    ? ((macros && macros.switchToImage) || null)
+    : ((macros && macros.switchToVideo) || null);
 
   let resp = await sendTabMsgReliable(tab.id, {
     type: 'RUN_STEP',
@@ -2236,6 +2256,7 @@ async function executeSingleItem(tab, bindings, macros, itemMode, item, idx, ste
     skipExtendClick: skipExtendClick || (rawIsExtend && extendMode === 'pause_before_extend'),
     extendMode,
     extendMacro: macros.clickExtend || null,
+    recordedModeMacro,
     exitDetailOnNewAct,
     autoPickIngredients,
     targetIngredients,
@@ -2260,6 +2281,7 @@ async function executeSingleItem(tab, bindings, macros, itemMode, item, idx, ste
       isExtend: effectiveIsExtend,
       extendMode,
       extendMacro: macros.clickExtend || null,
+      recordedModeMacro,
       exitDetailOnNewAct: false,
       autoPickIngredients: false,
       targetIngredients: [],
@@ -2856,11 +2878,56 @@ if (btnRequeueFastSuspects) {
   };
 }
 
-// 断点续跑按钮：直接跳到当前队列第一个未完成或失败的条目继续跑，绝不重复消耗点数！
+// v7.4.1 统一前置模式与画幅自动切换器（供分步生图、分步生视频、断点续跑与全链路共用）
+async function ensureStageFlowModeReady(tab, targetMode, stageLabel) {
+  if (!tab || !tab.id || !tab.url) return true;
+  const ready = await ensureContentAgentReady(tab.id);
+  if (!ready) return false;
+  const host = new URL(tab.url).hostname;
+  const bindings = await getBindingsForHost(host);
+  const macros = await getMacrosForHost(host);
+  const aspectRatio = (document.getElementById('sel-aspect') && document.getElementById('sel-aspect').value) || project.aspectRatio || '16:9';
+  const useCdp = isCdpEnabled();
+  const macroSteps = targetMode === 'image' ? (macros.switchToImage || null) : (macros.switchToVideo || null);
+
+  setMicroStepVisual('mode_gate', 'active');
+  appendFlightLog('INFO', 'MODE', `${targetMode === 'image' ? '🎨' : '🎬'} [${stageLabel}] 正在自动确认/切换【${targetMode === 'image' ? '图片' : '视频'} · ${aspectRatio}】模式...`);
+  const sw = await sendTabMsgReliable(tab.id, {
+    type: 'SWITCH_FLOW_MODE',
+    targetMode,
+    aspectRatio,
+    bindings,
+    recordedMacro: macroSteps,
+    useCdp
+  });
+  await sleep(360);
+  const det = (sw && sw.detected) || { mode: 'unknown', ratio: 'unknown', rawText: '' };
+  updateTelemetryHUD({ detectedMode: det });
+
+  const oppositeMode = targetMode === 'image' ? 'video' : 'image';
+  const modeWrong = det.mode === oppositeMode;
+  const ratioWrong = det.ratio !== 'unknown' && det.ratio !== aspectRatio;
+  if (modeWrong || ratioWrong) {
+    const reasonText = modeWrong
+      ? `网页当前仍处于【${det.mode === 'video' ? '视频' : '图片'}模式 (${det.rawText})】，请切至${targetMode === 'image' ? '图片' : '视频'}模式（或用上方🔴示教录制一次）`
+      : `当前画幅仍为【${det.ratio} (${det.rawText})】而非目标 ${aspectRatio}`;
+    const decision = await promptErrorRecoveryAction({
+      itemUid: `${targetMode}_mode_switch`,
+      itemLabel: stageLabel,
+      microStep: 'mode_gate',
+      errorCode: modeWrong ? 'MODE_MISMATCH' : 'RATIO_MISMATCH',
+      errorMessage: reasonText
+    });
+    if (!autoRunning || decision === 'abort') return false;
+  }
+  return true;
+}
+
+// 断点续跑按钮：自动按当前队列切换图/视模式，直接跳到第一个未完成或失败的条目继续跑，绝不重复消耗点数！
 btnResumeCheckpoint.onclick = async () => {
   if (autoRunning) return;
   const tab = await getSelectedTab();
-  if (!tab || !tab.id) return;
+  if (!tab || !tab.id || !tab.url) return;
   const stats = getCheckpointStatsForQueue(queueMode);
   if (stats.firstPendingIdx < 0) return;
 
@@ -2870,6 +2937,16 @@ btnResumeCheckpoint.onclick = async () => {
   runStartedAtMs = Date.now();
   setRunningButtonsUI(true, `断点续跑 #${cursor + 1}`);
   appendFlightLog('INFO', 'CKPT', `▶️ 从断点 #${cursor + 1} 恢复自动运行（锁定标签 #${tab.id} · 自动跳过前序已完成项）...`);
+
+  const pendingItem = getActiveQueue()[cursor];
+  const isPendingExtend = queueMode === 'shots' && pendingItem && pendingItem.flowAction === 'EXTEND_10S';
+  if (!isPendingExtend) {
+    const okMode = await ensureStageFlowModeReady(tab, queueMode === 'ingredients' ? 'image' : 'video', `断点续跑 #${cursor + 1}`);
+    if (!autoRunning || !okMode) {
+      stopAllActiveRuns('');
+      return;
+    }
+  }
 
   const done = await runQueueLoop(queueMode, { skipAlreadyDone: true, lockedTab: tab });
   autoRunning = false;
@@ -2882,7 +2959,7 @@ btnResumeCheckpoint.onclick = async () => {
   }
 };
 
-// 分步稳妥按钮 ①：仅批量跑参考图片（硬锁图片模式，每张严格只生 1 次即停止）
+// 分步稳妥按钮 ①：自动切入图片模式 + 批量跑全部参考图片（每张严格只生 1 次即停止）
 btnRunIngOnly.onclick = async () => {
   if (autoRunning) return;
   const tab = await getSelectedTab();
@@ -2896,6 +2973,11 @@ btnRunIngOnly.onclick = async () => {
   const ingStats = getCheckpointStatsForQueue('ingredients');
   cursor = ingStats.firstPendingIdx >= 0 ? ingStats.firstPendingIdx : 0;
   setRunningButtonsUI(true, '阶段① 参考基准图');
+  const okMode = await ensureStageFlowModeReady(tab, 'image', '阶段① 切换图片模式');
+  if (!autoRunning || !okMode) {
+    stopAllActiveRuns('');
+    return;
+  }
   const done = await runQueueLoop('ingredients', {
     skipAlreadyDone: ingStats.doneCount > 0 && ingStats.doneCount < ingStats.totalCount,
     lockedTab: tab
@@ -2905,12 +2987,11 @@ btnRunIngOnly.onclick = async () => {
   detachCdpCleanly(tab.id);
   setRunningButtonsUI(false, '');
   if (done) {
-    const asp = (document.getElementById('sel-aspect') && document.getElementById('sel-aspect').value) || '9:16';
-    appendFlightLog('OK', 'FINISH', `🎉 全部参考基准图已生成完毕并锁定 URL 指纹！现在可切到【视频·${asp}·15秒】点「② 仅跑全片视频」！`);
+    appendFlightLog('OK', 'FINISH', '🎉 全部参考基准图已生成完毕并锁定 URL 指纹！现在直接点「② 仅跑全片视频」即可自动切回视频模式开跑！');
   }
 };
 
-// 分步稳妥按钮 ②：仅批量跑全片分镜视频（硬锁视频模式，自动按指纹挂图+进详情延长）
+// 分步稳妥按钮 ②：自动切入视频模式 + 批量跑全片分镜视频（自动按指纹挂图+进详情延长）
 btnRunVidOnly.onclick = async () => {
   if (autoRunning) return;
   const tab = await getSelectedTab();
@@ -2923,13 +3004,18 @@ btnRunVidOnly.onclick = async () => {
     cursor = shotStats.firstPendingIdx >= 0 ? shotStats.firstPendingIdx : 0;
   }
   const firstShot = project.shots[cursor];
+  setRunningButtonsUI(true, '阶段② 分镜视频');
   if (!firstShot || firstShot.flowAction !== 'EXTEND_10S') {
     const host = new URL(tab.url).hostname;
     const bindings = await getBindingsForHost(host);
     await sendTabMsgReliable(tab.id, { type: 'EXIT_DETAIL_IF_TRAPPED', bindings, useCdp: isCdpEnabled() });
+    const okMode = await ensureStageFlowModeReady(tab, 'video', '阶段② 切换视频模式');
+    if (!autoRunning || !okMode) {
+      stopAllActiveRuns('');
+      return;
+    }
   }
   lastMountedIngKey = '';
-  setRunningButtonsUI(true, '阶段② 分镜视频');
   const done = await runQueueLoop('shots', {
     skipAlreadyDone: shotStats.doneCount > 0 && shotStats.doneCount < shotStats.totalCount,
     lockedTab: tab

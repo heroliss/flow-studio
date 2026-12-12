@@ -21,7 +21,8 @@ import {
   tokenizeSubtitleHighlights,
   wrapSubtitleLines,
 } from '../engine/canvasRenderer';
-import { DEFAULT_V70_HEMOSTASIS_300S_BUNDLE } from '../data/demoProjects';
+import { BUILTIN_DEMO_BUNDLES, DEFAULT_V70_HEMOSTASIS_300S_BUNDLE, DEFAULT_V74_RELATIVITY_300S_BUNDLE } from '../data/demoProjects';
+import { computeAudioFirstSplitWeights, splitCombinedPcmByShotWeights } from '../engine/ttsNarrationSynthesizer';
 import { planChronologicalHarvestSelection } from '../engine/autoHarvestPlanner';
 import { buildUniversalChromeExtensionFiles } from '../engine/universalExtensionBuilder';
 import {
@@ -468,7 +469,7 @@ test('v7.0.3 single-source version sync (zero stale v6.8/v6.9.0/127.0.2.1) & per
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
     version: string;
   };
-  assert.equal(pkg.version, '7.3.0');
+  assert.equal(pkg.version, '7.4.1');
   assert.equal(FLOW_STUDIO_VERSION, pkg.version);
 
   // 1. Verify zero 127.0.2.1 typo or hardcoded stale server/header versions
@@ -1085,4 +1086,180 @@ test('v7.3.0 hybrid variable-rhythm + 15s-25s+ video continuation (EXTEND_10S): 
     spSrc.includes('const exitDetailOnNewAct = isShotMode && !rawIsExtend && idx > 0'),
     'sidepanel.js must exit Video Detail Timeline Editor whenever transitioning to a non-EXTEND shot, even within the same actIndex'
   );
+});
+
+test('v7.4.0 DEFAULT_V74_RELATIVITY_300S_BUNDLE: 37 shots / 25 hybrid extended Flow takes, pure geometric physics decoupling, 300.000s WAV zero-RMS silence-canyon split & 37-card ladder harvest', () => {
+  assert.equal(FLOW_STUDIO_VERSION, '7.4.1');
+  assert.ok(
+    BUILTIN_DEMO_BUNDLES.some((b) => b.id === 'demo-cosmos-relativity-v74-300s'),
+    'DEFAULT_V74_RELATIVITY_300S_BUNDLE must be registered in BUILTIN_DEMO_BUNDLES'
+  );
+  assert.equal(DEFAULT_V74_RELATIVITY_300S_BUNDLE.presetOverrides.flowStrategyId, 'fs-hybrid-variable-extend');
+  assert.equal(DEFAULT_V74_RELATIVITY_300S_BUNDLE.presetOverrides.visualStyleId, 'vs-cosmos-nasa');
+
+  const proj = DEFAULT_V74_RELATIVITY_300S_BUNDLE.project;
+  assert.equal(proj.projectId, 'proj-relativity-lorentz-v74-hybrid-300s');
+  assert.equal(proj.shots.length, 37);
+
+  // 1. Validate standalone v2 blueprint JSON parses with 0 warnings
+  const blueprintPath = path.resolve(
+    PROJECT_ROOT,
+    '../../output/光速不变的代价_洛伦兹变换300秒全案制片蓝图_v2.json'
+  );
+  assert.ok(fs.existsSync(blueprintPath), `Standalone v2 blueprint JSON must exist at ${blueprintPath}`);
+  const parsed = parseAndValidateProjectJson(fs.readFileSync(blueprintPath, 'utf8'));
+  assert.equal(parsed.ok, true, parsed.error || 'Blueprint JSON parse failed');
+  assert.equal(parsed.warnings.length, 0, `Expected 0 validation warnings, got: ${parsed.warnings.join('; ')}`);
+  assert.equal(parsed.project!.shots.length, 37);
+  assert.equal(parsed.project!.totalDurationSec, 300);
+
+  // 2. Verify 37 shots group into exact 25 exported Flow takes (15 INDEPENDENT + 8 two-step + 2 three-step 24.4s/28.2s)
+  const takes = groupProjectShotsIntoFlowTakes(proj.shots);
+  assert.equal(takes.length, 25, `Expected 25 exported Flow takes, got ${takes.length}`);
+  const oneStep = takes.filter((t) => t.memberShots.length === 1);
+  const twoStep = takes.filter((t) => t.memberShots.length === 2);
+  const threeStep = takes.filter((t) => t.memberShots.length === 3);
+  assert.equal(oneStep.length, 15);
+  assert.equal(twoStep.length, 8);
+  assert.equal(threeStep.length, 2);
+  assert.equal(Math.round(threeStep[0].plannedTotalSec * 10) / 10, 24.4);
+  assert.equal(Math.round(threeStep[1].plannedTotalSec * 10) / 10, 28.2);
+
+  // 3. Verify Dual-Track Science Decoupling: zero algebraic letters/Greek symbols in narrationZh & zero formula/grid bleed in flowPromptEn
+  for (const s of proj.shots) {
+    assert.ok(!/[A-Za-zγμΔπ]/.test(s.narrationZh), `Shot ${s.id} narrationZh must contain zero algebraic symbols: ${s.narrationZh}`);
+    assert.ok(
+      !/\b(chalkboard|blackboard|equation|formula|wireframe|coins?)\b/i.test(s.flowPromptEn),
+      `Shot ${s.id} flowPromptEn must contain zero formula/grid/metaphor bleed`
+    );
+    if (s.flowAction === 'EXTEND_10S') {
+      assert.ok(s.flowPromptEn.startsWith('Omni Extend seamless continuation:'), `Shot ${s.id} EXTEND_10S must start with Omni Extend prefix`);
+    } else {
+      assert.ok(s.flowPromptEn.startsWith('Vertical 9:16'), `Shot ${s.id} must start with Vertical 9:16`);
+    }
+  }
+
+  // 4. Verify auto_audio matching & real 300.000s WAV silence-canyon splitting
+  const matched = matchProjectAudioFiles(PROJECT_ROOT, {
+    projectTitle: proj.title,
+    narrationFile: proj.expectedAudioAssets?.narrationFile,
+    bgmFile: proj.expectedAudioAssets?.bgmFile,
+    keywords: proj.expectedAudioAssets?.keywords,
+  });
+  assert.ok(matched.narration, 'Must auto-match 300.000s Relativity Charon WAV');
+  assert.ok(matched.bgm, 'Must auto-match 305.000s Relativity Lyria 3.5 MP3');
+  assert.equal(matched.narration!.fileName, '光速不变与洛伦兹变换_300秒硬核宇宙纪实_1倍原声旁白_Charon.wav');
+  assert.equal(matched.bgm!.fileName, '光速不变与洛伦兹变换_300秒五乐章星际交响配乐_Lyria35.mp3');
+
+  const wavBuf = fs.readFileSync(path.join(PROJECT_ROOT, 'auto_audio', matched.narration!.fileName));
+  const sr = wavBuf.readUInt32LE(24);
+  const channels = wavBuf.readUInt16LE(22);
+  let dataOffset = 12;
+  let dataBytes = 0;
+  while (dataOffset + 8 <= wavBuf.length) {
+    const chunkId = wavBuf.toString('ascii', dataOffset, dataOffset + 4);
+    const chunkSize = wavBuf.readUInt32LE(dataOffset + 4);
+    if (chunkId === 'data') {
+      dataOffset += 8;
+      dataBytes = chunkSize;
+      break;
+    }
+    dataOffset += 8 + chunkSize + (chunkSize % 2);
+  }
+  const totalSamples = Math.floor(dataBytes / (2 * channels));
+  assert.equal(Math.round((totalSamples / sr) * 1000) / 1000, 300.0, 'Mastered WAV must be exact 300.000s');
+
+  const mono = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) {
+    mono[i] = wavBuf.readInt16LE(dataOffset + i * 2 * channels) / 32768;
+  }
+
+  const splitWeights = computeAudioFirstSplitWeights(proj.shots, totalSamples / sr);
+  const splitSegs = splitCombinedPcmByShotWeights(mono, sr, splitWeights, true);
+  assert.equal(splitSegs.length, 37);
+  assert.equal(
+    splitSegs.reduce((acc, seg) => acc + seg.length, 0),
+    totalSamples,
+    '37 split audio segments must conserve 100% of 300.000s samples with 0.000s cumulative drift'
+  );
+
+  let cumSamples = 0;
+  const checkWin = Math.round(sr * 0.12);
+  for (let i = 0; i < 36; i++) {
+    cumSamples += splitSegs[i].length;
+    let sq = 0;
+    let cnt = 0;
+    for (let k = Math.max(0, cumSamples - checkWin); k < Math.min(totalSamples, cumSamples + checkWin); k++) {
+      sq += mono[k] * mono[k];
+      cnt++;
+    }
+    const rms = Math.sqrt(sq / Math.max(1, cnt));
+    assert.ok(
+      rms < 0.0005,
+      `Relativity Cut #${i + 1} at ${(cumSamples / sr).toFixed(3)}s must sit inside pure zero-RMS silence canyon, got RMS=${rms}`
+    );
+  }
+
+  // 5. Simulate all 37 generated cards on Google Flow Main Canvas (25 final takes + 12 intermediate ladder cards)
+  // and verify planChronologicalHarvestSelection discards all 12 ladder cards and aligns all 37 shots to exact 300.00s!
+  const chronoCards: Array<{ id: string; dur: number }> = [];
+  for (const take of takes) {
+    for (let step = 0; step < take.memberShots.length; step++) {
+      chronoCards.push({
+        id: `rel_take${take.takeIndex + 1}_step${step + 1}`,
+        dur: (step + 1) * 8.0,
+      });
+    }
+  }
+  assert.equal(chronoCards.length, 37);
+  const domVisualNewestFirst = [...chronoCards].reverse().map((c, idx) => ({
+    clipId: c.id,
+    url: `https://storage.googleapis.com/flow/${c.id}.mp4`,
+    cleanUrl: `https://storage.googleapis.com/flow/${c.id}.mp4`,
+    durationSec: c.dur,
+    width: 720,
+    height: 1280,
+    domOrderIndex: idx,
+    visualTop: Math.floor(idx / 4) * 320,
+    visualLeft: (idx % 4) * 240,
+  }));
+
+  const harvested = planChronologicalHarvestSelection(domVisualNewestFirst, proj);
+  assert.equal(harvested.topology, 'per_shot');
+  assert.equal(harvested.selectedClips.length, 25, 'Must discard 12 un-extended base/mid ladder cards and harvest exact 25 final takes');
+  for (let t = 0; t < 25; t++) {
+    assert.equal(harvested.selectedClips[t].assignedTargetId, takes[t].leadShot.id);
+    assert.equal(harvested.selectedClips[t].durationSec, takes[t].memberShots.length * 8.0);
+  }
+
+  const harvestedVideoItems = harvested.selectedClips.map((c, idx) => ({
+    id: `rel-vid-${idx + 1}`,
+    fileName: c.suggestedFileName,
+    objectUrl: c.url,
+    naturalDurationSec: c.durationSec,
+    width: 720,
+    height: 1280,
+    assignedTargetId: c.assignedTargetId,
+  }));
+  const aligned37 = computeAudioVideoAlignment(proj.shots, harvestedVideoItems, [], 'per_shot', true);
+  assert.equal(aligned37.length, 37);
+  assert.equal(Math.round(aligned37[36].timelineEndSec * 100) / 100, 300.0);
+  assert.ok(aligned37.every((p) => p.hasRealVideo && p.playbackRate >= 0.5 && p.playbackRate <= 1.7));
+});
+
+test('v7.4.1 universal Image<->Video auto-switching across all 5 launch buttons, anti-poison media tab scoring & 9:16 JSON import sync', () => {
+  const files = buildUniversalChromeExtensionFiles(DEFAULT_V74_RELATIVITY_300S_BUNDLE.project);
+  const contentJs = files.find((f) => f.path === 'content.js')?.content || '';
+  const sidepanelJs = files.find((f) => f.path === 'sidepanel.js')?.content || '';
+  const sidepanelHtml = files.find((f) => f.path === 'sidepanel.html')?.content || '';
+  const manifestJson = JSON.parse(files.find((f) => f.path === 'manifest.json')?.content || '{}');
+
+  assert.equal(manifestJson.version, '7.4.1');
+  assert.ok(contentJs.includes('const pickBestMediaModeOption = (candidates, targetIsImage, excludeEl) =>'), 'scored media mode picker present');
+  assert.ok(contentJs.includes('unwrapClickableToggleTarget'), 'unwraps mat-button-toggle inner button');
+  assert.ok(contentJs.includes('const needAutoModeSwitch ='), 'RUN_STEP self-heals mismatched Image/Video mode before safety gate');
+  assert.ok(contentJs.includes('beforeInfo.mode !== targetMode || midInfo.ratio !== aspectRatio'), 're-verifies aspect ratio after Image<->Video switch');
+  assert.ok(sidepanelJs.includes('async function ensureStageFlowModeReady(tab, targetMode, stageLabel)'), 'stage & resume buttons share auto mode switcher');
+  assert.ok(sidepanelJs.includes("rpAspect.includes('9-16') || rpAspect.includes('9:16')"), 'manual JSON import detects renderPlan.aspectRatioId ar-9-16');
+  assert.ok(sidepanelHtml.includes('① 仅跑参考图 (自动切图)') && sidepanelHtml.includes('② 仅跑全片视频 (自动切视)'));
 });

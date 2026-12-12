@@ -1,7 +1,7 @@
 // Flow Studio Universal Visual Page Agent v4.1 (Anti-403 Live Signed-URL Refresh, Progressive Auto-Harvest & Precision Extend Engine)
 // 核心支柱：防60s签名过期实时续签防403 + mat-sidenav-content全滚动扫描 + 逐幕即时落盘断点续收 + 真实<video>.duration完工验收
 (function() {
-  const AGENT_VER = '7.3.0';
+  const AGENT_VER = '7.4.1';
   const isFlowStudioWorkbenchFrame = Boolean(
     document.querySelector('meta[name="flow-studio-workbench"]') ||
     document.getElementById('studio-top')
@@ -1091,16 +1091,16 @@
   }
 
   function autoFindModeCapsuleButton(inputEl, binding) {
-    // 0. 最高优先级：Google Flow 实测选择器 button[aria-label="设置触发器"]
+    // 0. 最高优先级：Google Flow 实测选择器 button[aria-label="设置触发器"]（排除顶栏全局齿轮按钮）
     const exactMode = queryAllDeep(
-      'button[aria-label="设置触发器"], button[aria-label*="设置触发器"], button[aria-label="Settings trigger" i]'
-    ).filter((b) => isVisibleBox(b, 32, 16) && !isInsideSidenav(b));
+      'button[aria-label="设置触发器"], button[aria-label*="设置触发器"], button[aria-label*="生成设置"], button[aria-label*="创作设置"], button[aria-label="Settings trigger" i], button[aria-label*="Generation settings" i], button[aria-label*="Output settings" i], button[aria-label*="Model settings" i]'
+    ).filter((b) => isVisibleBox(b, 32, 16) && !isInsideSidenav(b) && !isGlobalHeaderOrAccountControl(b));
     if (exactMode[0]) return exactMode[0];
 
     const bound = findElementFromBinding(binding, 'modeBtn');
-    if (bound && isVisibleBox(bound, 36, 16) && !isInsideSidenav(bound) && !isFlowAgentToggleBtn(bound)) return bound;
+    if (bound && isVisibleBox(bound, 36, 16) && !isInsideSidenav(bound) && !isFlowAgentToggleBtn(bound) && !isGlobalHeaderOrAccountControl(bound)) return bound;
 
-    const btns = queryAllDeep('button, [role="button"]').filter((b) => isVisibleBox(b, 42, 18) && !isInsideSidenav(b));
+    const btns = queryAllDeep('button, [role="button"]').filter((b) => isVisibleBox(b, 42, 18) && !isInsideSidenav(b) && !isGlobalHeaderOrAccountControl(b));
     if (inputEl) {
       const ir = inputEl.getBoundingClientRect();
       const nearCapsules = btns.filter((b) => {
@@ -1672,45 +1672,148 @@
       return { ok: recheck.mode !== (wantImage ? 'video' : 'image'), skipped: true, detected: recheck };
     }
 
+    // v7.4.1 精确媒体模式打分器：解包 mat-button-toggle 内层 <button>、剔除双标签外层父容器与「图片转视频/首尾帧」干扰项、支持纯图标分段 Tab！
+    const unwrapClickableToggleTarget = (el) => {
+      if (!el) return null;
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'mat-button-toggle' && el.querySelector) {
+        const innerBtn = el.querySelector('button');
+        if (innerBtn && isVisibleBox(innerBtn, 14, 12)) return innerBtn;
+      }
+      return el;
+    };
+
+    const pickBestMediaModeOption = (candidates, targetIsImage, excludeEl) => {
+      const exactLabels = targetIsImage
+        ? ['图片', '图像', '创建图片', '生成图片', '生图', 'image', 'images', 'create image', 'create images', 'generate image']
+        : ['视频', '创建视频', '生成视频', '生视频', 'video', 'videos', 'create video', 'create videos', 'generate video'];
+      const iconTokens = targetIsImage
+        ? ['lig:image', 'lig:imagesmode', 'lig:photo', 'lig:add_photo_alternate', 'lig:photo_spark', 'lig:photo_library', ' image ', ' imagesmode ', ' photo_spark ']
+        : ['lig:videocam', 'lig:movie', 'lig:smart_display', 'lig:video_spark', 'lig:cinematic_blur', ' videocam ', ' movie ', ' smart_display '];
+      const modelKeywords = targetIsImage
+        ? ['imagen', 'nano banana', 'banana']
+        : ['veo'];
+      const crossModalPoison = targetIsImage
+        ? ['转视频', '生视频', '生成视频', '创建视频', 'to video', 'frames to', 'ingredients to', '首尾帧', '延续', '延长', '添加素材', '添加图片', '上传', 'upload', 'veo', '720p', '1080p', '15秒', '15 秒']
+        : ['文生图', '图生图', 'text to image', 'image to image', '创建图片', '生成图片', 'imagen', 'nano banana'];
+
+      let bestTarget = null;
+      let bestScore = 0;
+
+      for (const rawEl of candidates) {
+        if (!rawEl || rawEl === excludeEl) continue;
+        if (rawEl.querySelectorAll) {
+          const subTabs = rawEl.querySelectorAll('mat-button-toggle, [role="tab"], [role="radio"], mat-option, [role="menuitemradio"]');
+          if (subTabs.length >= 2) continue;
+        }
+        const hostToggle = (rawEl.closest && rawEl.closest('mat-button-toggle')) || rawEl;
+        const clickEl = unwrapClickableToggleTarget(rawEl);
+        if (!clickEl || clickEl === excludeEl) continue;
+
+        const sigText = (' ' + collectAllElementSignals(hostToggle) + ' ' + collectAllElementSignals(clickEl) + ' ').toLowerCase();
+        if (crossModalPoison.some((p) => sigText.includes(p))) continue;
+
+        const mentionsImg = sigText.includes('图片') || sigText.includes('图像') || /\bimages?\b/.test(sigText) || sigText.includes('imagen') || sigText.includes('banana');
+        const mentionsVid = sigText.includes('视频') || /\bvideos?\b/.test(sigText) || sigText.includes('veo') || sigText.includes('videocam');
+        if (mentionsImg && mentionsVid) continue;
+
+        const cleanVis = (
+          (clickEl.getAttribute('aria-label') || '') ||
+          readAriaLinkedText(clickEl) ||
+          readAriaLinkedText(hostToggle) ||
+          (hostToggle.textContent || '')
+        ).replace(/\s+/g, ' ').trim().toLowerCase();
+        const strippedText = (hostToggle.textContent || '')
+          .replace(/\b(image|imagesmode|photo|photo_spark|add_photo_alternate|videocam|movie|smart_display|video_spark|check|arrow_drop_down)\b/gi, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .toLowerCase();
+
+        const roleAttr = (clickEl.getAttribute('role') || hostToggle.getAttribute('role') || '').toLowerCase();
+        const isTabOrToggle =
+          roleAttr === 'tab' || roleAttr === 'radio' || roleAttr === 'menuitemradio' || roleAttr === 'option' ||
+          (hostToggle.tagName || '').toLowerCase() === 'mat-button-toggle' ||
+          (hostToggle.tagName || '').toLowerCase() === 'mat-option' ||
+          (hostToggle.tagName || '').toLowerCase() === 'mat-chip-option';
+
+        let score = -1;
+        if (exactLabels.includes(strippedText) || exactLabels.includes(cleanVis)) {
+          score = isTabOrToggle ? 210 : 185;
+        } else if (strippedText.length <= 16 && exactLabels.some((kw) => strippedText === kw || cleanVis === kw)) {
+          score = 180;
+        } else if (isTabOrToggle && strippedText.length <= 4 && iconTokens.some((tk) => sigText.includes(tk))) {
+          score = 155;
+        } else if (strippedText.length <= 24 && exactLabels.some((kw) => sigText.includes(kw))) {
+          score = isTabOrToggle ? 140 : 120;
+        } else if (iconTokens.some((tk) => sigText.includes(tk)) && (clickEl.getBoundingClientRect().width <= 160)) {
+          score = 118;
+        } else if (modelKeywords.some((mk) => sigText.includes(mk))) {
+          score = 105;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestTarget = clickEl;
+        }
+      }
+      return bestTarget;
+    };
+
     // 步骤 A：切换媒体模式（图片 Nano Banana / Imagen <-> 视频 Veo）
     if (beforeInfo.mode !== targetMode) {
-      const targetMediaKeys = wantImage
-        ? ['创建图片', '生成图片', '图片', '图像', 'image', 'images', 'nano banana', 'imagen']
-        : ['创建视频', '生成视频', '视频', 'video', 'videos', 'veo'];
       const currentOppositeKeys = wantImage
-        ? ['veo', '视频', 'video', 'videocam']
-        : ['nano banana', 'banana', 'imagen', '图片', '图像', 'image'];
+        ? ['veo', '视频', 'video', 'videocam', '文本转视频', '文生视频', 'text to video']
+        : ['nano banana', 'banana', 'imagen', '图片', '图像', 'image', '创建图片', 'create image'];
 
-      let mediaOpt = controls.find((el) => {
-        const sigText = collectAllElementSignals(el);
-        const rawShort = (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-        return targetMediaKeys.some((kw) => rawShort === kw || (rawShort.length <= 28 && sigText.includes(kw)));
-      });
+      let mediaOpt = pickBestMediaModeOption(controls, wantImage, null);
 
-      // 若一级面板使用的是模型下拉框（如当前显示 "🍌 Nano Banana Pro" 或 "Veo 2" 的 mat-select/button），先点开二级下拉框再选！
+      // 若一级面板使用的是模型/模式折叠下拉框（如当前显示 "Veo 3" / "🍌 Nano Banana" / "创建视频" 的 mat-select/combobox），先点开二级下拉框再选！
       if (!mediaOpt) {
         const modelDropdownTrigger = controls.find((el) => {
           const sigText = collectAllElementSignals(el);
           return currentOppositeKeys.some((kw) => sigText.includes(kw));
         });
         if (modelDropdownTrigger) {
-          pushTrace(`点击二级模型下拉框: ${describeElementShort(modelDropdownTrigger)}`);
-          await smartHardwareOrDomClick(modelDropdownTrigger, useCdp);
-          await sleep(360);
+          const trigClick = unwrapClickableToggleTarget(modelDropdownTrigger);
+          pushTrace(`点击二级模型/模式下拉框: ${describeElementShort(trigClick)}`);
+          await smartHardwareOrDomClick(trigClick, useCdp);
+          await sleep(380);
           controls = queryAllOpenOverlayControls();
-          mediaOpt = controls.find((el) => {
-            if (el === modelDropdownTrigger) return false;
-            const sigText = collectAllElementSignals(el);
-            return targetMediaKeys.some((kw) => sigText.includes(kw));
-          });
+          mediaOpt = pickBestMediaModeOption(controls, wantImage, trigClick);
         }
       }
 
-      if (mediaOpt && !isControlAlreadySelected(mediaOpt)) {
-        pushTrace(`点击媒体模式项: ${describeElementShort(mediaOpt)}`);
+      if (mediaOpt) {
+        pushTrace(`点击媒体模式项 (${targetMode}): ${describeElementShort(mediaOpt)}`);
         await smartHardwareOrDomClick(mediaOpt, useCdp);
-        await sleep(380);
+        await sleep(420);
         controls = queryAllOpenOverlayControls();
+
+        const checkAfterFirst = detectCapsuleMediaAndRatio(autoFindModeCapsuleButton(autoFindInput(bindings.input), bindings.modeBtn));
+        if (checkAfterFirst.mode !== targetMode && controls.length > 0) {
+          const secondTryOpt = pickBestMediaModeOption(controls, wantImage, mediaOpt);
+          if (secondTryOpt && !isControlAlreadySelected(secondTryOpt)) {
+            pushTrace(`二次确认点击媒体模式子项: ${describeElementShort(secondTryOpt)}`);
+            await smartHardwareOrDomClick(secondTryOpt, useCdp);
+            await sleep(380);
+            controls = queryAllOpenOverlayControls();
+          }
+        }
+      } else if (inputEl) {
+        // 兜底：若设置胶囊面板内无图/视切换项，检查底部输入栏旁是否有独立的「图片/视频」切换按钮
+        const ir = inputEl.getBoundingClientRect();
+        const barBtns = queryAllDeep('button, mat-button-toggle, [role="tab"], [role="button"]').filter((b) => {
+          if (!isVisibleBox(b, 20, 16) || b === modeBtn || isInsideSidenav(b) || isGlobalHeaderOrAccountControl(b)) return false;
+          const br = b.getBoundingClientRect();
+          return Math.abs((br.top + br.height / 2) - (ir.top + ir.height / 2)) < 135;
+        });
+        const barModeOpt = pickBestMediaModeOption(barBtns, wantImage, modeBtn);
+        if (barModeOpt) {
+          pushTrace(`点击底部输入栏独立模式切换项: ${describeElementShort(barModeOpt)}`);
+          await smartHardwareOrDomClick(barModeOpt, useCdp);
+          await sleep(400);
+          controls = queryAllOpenOverlayControls();
+        }
       }
     }
 
@@ -1762,8 +1865,10 @@
       return bestEl;
     };
 
-    if (aspectRatio && beforeInfo.ratio !== aspectRatio) {
-      // 若上一步点击把整个菜单关掉了，重新点开一次设置触发器以设置 16:9 画幅
+    const midModeBtn = autoFindModeCapsuleButton(autoFindInput(bindings.input) || inputEl, bindings.modeBtn);
+    const midInfo = detectCapsuleMediaAndRatio(midModeBtn || modeBtn);
+    if (aspectRatio && (beforeInfo.mode !== targetMode || midInfo.ratio !== aspectRatio)) {
+      // 若上一步切换图片/视频后菜单自动收起或重绘，重新点开一次设置触发器以锁定目标画幅（如 9:16）
       if (controls.length === 0) {
         const freshModeBtn = autoFindModeCapsuleButton(inputEl, bindings.modeBtn);
         if (freshModeBtn) {
@@ -4108,7 +4213,7 @@
         } else if (!msg.isExtend && (msg.exitDetailOnNewAct || isVideoDetailEditorView(bindings) || isImageDetailEditorView())) {
           const exited = await exitVideoDetailIfTrapped(bindings, useCdp);
           if (exited && expectedMediaType) {
-            await autoSwitchFlowMediaMode(bindings, expectedMediaType, msg.aspectRatio || '16:9', null, useCdp);
+            await autoSwitchFlowMediaMode(bindings, expectedMediaType, msg.aspectRatio || '16:9', msg.recordedModeMacro || null, useCdp);
           }
         }
 
@@ -4127,10 +4232,27 @@
           return;
         }
 
-        // 微步 1：前置模式硬门禁检查（非延长镜头前严禁跨模式错发！）
-        const currentModeBtn = autoFindModeCapsuleButton(inputEl, bindings.modeBtn);
-        const currentDetectedMode = detectCapsuleMediaAndRatio(currentModeBtn);
+        // 微步 1（v7.4.1 全入口自适应切模 + 硬门禁双保险）：无论通过分步按钮、单步执行、断点续跑还是风控刷新后重跑进入，只要检测到图片/视频模式或已知画幅不符，先全自动切换！
+        let currentModeBtn = autoFindModeCapsuleButton(inputEl, bindings.modeBtn);
+        let currentDetectedMode = detectCapsuleMediaAndRatio(currentModeBtn);
         if (!msg.isExtend && expectedMediaType) {
+          const needAutoModeSwitch =
+            (currentDetectedMode.mode !== 'unknown' && currentDetectedMode.mode !== expectedMediaType) ||
+            (currentDetectedMode.ratio !== 'unknown' && Boolean(msg.aspectRatio) && currentDetectedMode.ratio !== msg.aspectRatio);
+          if (needAutoModeSwitch) {
+            pushTrace(`检测到当前胶囊为 ${currentDetectedMode.mode}·${currentDetectedMode.ratio}，自动切换至目标 ${expectedMediaType}·${msg.aspectRatio || '16:9'}...`);
+            await autoSwitchFlowMediaMode(
+              bindings,
+              expectedMediaType,
+              msg.aspectRatio || '16:9',
+              msg.recordedModeMacro || null,
+              useCdp
+            );
+            await sleep(260);
+            inputEl = autoFindInput(bindings.input) || inputEl;
+            currentModeBtn = autoFindModeCapsuleButton(inputEl, bindings.modeBtn);
+            currentDetectedMode = detectCapsuleMediaAndRatio(currentModeBtn);
+          }
           const preGate = verifyModeSafetyGate(expectedMediaType, bindings);
           if (!preGate.safe) {
             pushTrace('❌ ' + preGate.error);

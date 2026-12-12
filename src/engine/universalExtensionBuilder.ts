@@ -3254,16 +3254,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   function autoFindModeCapsuleButton(inputEl, binding) {
-    // 0. 最高优先级：Google Flow 实测选择器 button[aria-label="设置触发器"]
+    // 0. 最高优先级：Google Flow 实测选择器 button[aria-label="设置触发器"]（排除顶栏全局齿轮按钮）
     const exactMode = queryAllDeep(
-      'button[aria-label="设置触发器"], button[aria-label*="设置触发器"], button[aria-label="Settings trigger" i]'
-    ).filter((b) => isVisibleBox(b, 32, 16) && !isInsideSidenav(b));
+      'button[aria-label="设置触发器"], button[aria-label*="设置触发器"], button[aria-label*="生成设置"], button[aria-label*="创作设置"], button[aria-label="Settings trigger" i], button[aria-label*="Generation settings" i], button[aria-label*="Output settings" i], button[aria-label*="Model settings" i]'
+    ).filter((b) => isVisibleBox(b, 32, 16) && !isInsideSidenav(b) && !isGlobalHeaderOrAccountControl(b));
     if (exactMode[0]) return exactMode[0];
 
     const bound = findElementFromBinding(binding, 'modeBtn');
-    if (bound && isVisibleBox(bound, 36, 16) && !isInsideSidenav(bound) && !isFlowAgentToggleBtn(bound)) return bound;
+    if (bound && isVisibleBox(bound, 36, 16) && !isInsideSidenav(bound) && !isFlowAgentToggleBtn(bound) && !isGlobalHeaderOrAccountControl(bound)) return bound;
 
-    const btns = queryAllDeep('button, [role="button"]').filter((b) => isVisibleBox(b, 42, 18) && !isInsideSidenav(b));
+    const btns = queryAllDeep('button, [role="button"]').filter((b) => isVisibleBox(b, 42, 18) && !isInsideSidenav(b) && !isGlobalHeaderOrAccountControl(b));
     if (inputEl) {
       const ir = inputEl.getBoundingClientRect();
       const nearCapsules = btns.filter((b) => {
@@ -3835,45 +3835,148 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return { ok: recheck.mode !== (wantImage ? 'video' : 'image'), skipped: true, detected: recheck };
     }
 
+    // v7.4.1 精确媒体模式打分器：解包 mat-button-toggle 内层 <button>、剔除双标签外层父容器与「图片转视频/首尾帧」干扰项、支持纯图标分段 Tab！
+    const unwrapClickableToggleTarget = (el) => {
+      if (!el) return null;
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'mat-button-toggle' && el.querySelector) {
+        const innerBtn = el.querySelector('button');
+        if (innerBtn && isVisibleBox(innerBtn, 14, 12)) return innerBtn;
+      }
+      return el;
+    };
+
+    const pickBestMediaModeOption = (candidates, targetIsImage, excludeEl) => {
+      const exactLabels = targetIsImage
+        ? ['图片', '图像', '创建图片', '生成图片', '生图', 'image', 'images', 'create image', 'create images', 'generate image']
+        : ['视频', '创建视频', '生成视频', '生视频', 'video', 'videos', 'create video', 'create videos', 'generate video'];
+      const iconTokens = targetIsImage
+        ? ['lig:image', 'lig:imagesmode', 'lig:photo', 'lig:add_photo_alternate', 'lig:photo_spark', 'lig:photo_library', ' image ', ' imagesmode ', ' photo_spark ']
+        : ['lig:videocam', 'lig:movie', 'lig:smart_display', 'lig:video_spark', 'lig:cinematic_blur', ' videocam ', ' movie ', ' smart_display '];
+      const modelKeywords = targetIsImage
+        ? ['imagen', 'nano banana', 'banana']
+        : ['veo'];
+      const crossModalPoison = targetIsImage
+        ? ['转视频', '生视频', '生成视频', '创建视频', 'to video', 'frames to', 'ingredients to', '首尾帧', '延续', '延长', '添加素材', '添加图片', '上传', 'upload', 'veo', '720p', '1080p', '15秒', '15 秒']
+        : ['文生图', '图生图', 'text to image', 'image to image', '创建图片', '生成图片', 'imagen', 'nano banana'];
+
+      let bestTarget = null;
+      let bestScore = 0;
+
+      for (const rawEl of candidates) {
+        if (!rawEl || rawEl === excludeEl) continue;
+        if (rawEl.querySelectorAll) {
+          const subTabs = rawEl.querySelectorAll('mat-button-toggle, [role="tab"], [role="radio"], mat-option, [role="menuitemradio"]');
+          if (subTabs.length >= 2) continue;
+        }
+        const hostToggle = (rawEl.closest && rawEl.closest('mat-button-toggle')) || rawEl;
+        const clickEl = unwrapClickableToggleTarget(rawEl);
+        if (!clickEl || clickEl === excludeEl) continue;
+
+        const sigText = (' ' + collectAllElementSignals(hostToggle) + ' ' + collectAllElementSignals(clickEl) + ' ').toLowerCase();
+        if (crossModalPoison.some((p) => sigText.includes(p))) continue;
+
+        const mentionsImg = sigText.includes('图片') || sigText.includes('图像') || /\\bimages?\\b/.test(sigText) || sigText.includes('imagen') || sigText.includes('banana');
+        const mentionsVid = sigText.includes('视频') || /\\bvideos?\\b/.test(sigText) || sigText.includes('veo') || sigText.includes('videocam');
+        if (mentionsImg && mentionsVid) continue;
+
+        const cleanVis = (
+          (clickEl.getAttribute('aria-label') || '') ||
+          readAriaLinkedText(clickEl) ||
+          readAriaLinkedText(hostToggle) ||
+          (hostToggle.textContent || '')
+        ).replace(/\\s+/g, ' ').trim().toLowerCase();
+        const strippedText = (hostToggle.textContent || '')
+          .replace(/\\b(image|imagesmode|photo|photo_spark|add_photo_alternate|videocam|movie|smart_display|video_spark|check|arrow_drop_down)\\b/gi, ' ')
+          .replace(/\\s+/g, ' ')
+          .trim()
+          .toLowerCase();
+
+        const roleAttr = (clickEl.getAttribute('role') || hostToggle.getAttribute('role') || '').toLowerCase();
+        const isTabOrToggle =
+          roleAttr === 'tab' || roleAttr === 'radio' || roleAttr === 'menuitemradio' || roleAttr === 'option' ||
+          (hostToggle.tagName || '').toLowerCase() === 'mat-button-toggle' ||
+          (hostToggle.tagName || '').toLowerCase() === 'mat-option' ||
+          (hostToggle.tagName || '').toLowerCase() === 'mat-chip-option';
+
+        let score = -1;
+        if (exactLabels.includes(strippedText) || exactLabels.includes(cleanVis)) {
+          score = isTabOrToggle ? 210 : 185;
+        } else if (strippedText.length <= 16 && exactLabels.some((kw) => strippedText === kw || cleanVis === kw)) {
+          score = 180;
+        } else if (isTabOrToggle && strippedText.length <= 4 && iconTokens.some((tk) => sigText.includes(tk))) {
+          score = 155;
+        } else if (strippedText.length <= 24 && exactLabels.some((kw) => sigText.includes(kw))) {
+          score = isTabOrToggle ? 140 : 120;
+        } else if (iconTokens.some((tk) => sigText.includes(tk)) && (clickEl.getBoundingClientRect().width <= 160)) {
+          score = 118;
+        } else if (modelKeywords.some((mk) => sigText.includes(mk))) {
+          score = 105;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestTarget = clickEl;
+        }
+      }
+      return bestTarget;
+    };
+
     // 步骤 A：切换媒体模式（图片 Nano Banana / Imagen <-> 视频 Veo）
     if (beforeInfo.mode !== targetMode) {
-      const targetMediaKeys = wantImage
-        ? ['创建图片', '生成图片', '图片', '图像', 'image', 'images', 'nano banana', 'imagen']
-        : ['创建视频', '生成视频', '视频', 'video', 'videos', 'veo'];
       const currentOppositeKeys = wantImage
-        ? ['veo', '视频', 'video', 'videocam']
-        : ['nano banana', 'banana', 'imagen', '图片', '图像', 'image'];
+        ? ['veo', '视频', 'video', 'videocam', '文本转视频', '文生视频', 'text to video']
+        : ['nano banana', 'banana', 'imagen', '图片', '图像', 'image', '创建图片', 'create image'];
 
-      let mediaOpt = controls.find((el) => {
-        const sigText = collectAllElementSignals(el);
-        const rawShort = (el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-        return targetMediaKeys.some((kw) => rawShort === kw || (rawShort.length <= 28 && sigText.includes(kw)));
-      });
+      let mediaOpt = pickBestMediaModeOption(controls, wantImage, null);
 
-      // 若一级面板使用的是模型下拉框（如当前显示 "🍌 Nano Banana Pro" 或 "Veo 2" 的 mat-select/button），先点开二级下拉框再选！
+      // 若一级面板使用的是模型/模式折叠下拉框（如当前显示 "Veo 3" / "🍌 Nano Banana" / "创建视频" 的 mat-select/combobox），先点开二级下拉框再选！
       if (!mediaOpt) {
         const modelDropdownTrigger = controls.find((el) => {
           const sigText = collectAllElementSignals(el);
           return currentOppositeKeys.some((kw) => sigText.includes(kw));
         });
         if (modelDropdownTrigger) {
-          pushTrace(\`点击二级模型下拉框: \${describeElementShort(modelDropdownTrigger)}\`);
-          await smartHardwareOrDomClick(modelDropdownTrigger, useCdp);
-          await sleep(360);
+          const trigClick = unwrapClickableToggleTarget(modelDropdownTrigger);
+          pushTrace(\`点击二级模型/模式下拉框: \${describeElementShort(trigClick)}\`);
+          await smartHardwareOrDomClick(trigClick, useCdp);
+          await sleep(380);
           controls = queryAllOpenOverlayControls();
-          mediaOpt = controls.find((el) => {
-            if (el === modelDropdownTrigger) return false;
-            const sigText = collectAllElementSignals(el);
-            return targetMediaKeys.some((kw) => sigText.includes(kw));
-          });
+          mediaOpt = pickBestMediaModeOption(controls, wantImage, trigClick);
         }
       }
 
-      if (mediaOpt && !isControlAlreadySelected(mediaOpt)) {
-        pushTrace(\`点击媒体模式项: \${describeElementShort(mediaOpt)}\`);
+      if (mediaOpt) {
+        pushTrace(\`点击媒体模式项 (\${targetMode}): \${describeElementShort(mediaOpt)}\`);
         await smartHardwareOrDomClick(mediaOpt, useCdp);
-        await sleep(380);
+        await sleep(420);
         controls = queryAllOpenOverlayControls();
+
+        const checkAfterFirst = detectCapsuleMediaAndRatio(autoFindModeCapsuleButton(autoFindInput(bindings.input), bindings.modeBtn));
+        if (checkAfterFirst.mode !== targetMode && controls.length > 0) {
+          const secondTryOpt = pickBestMediaModeOption(controls, wantImage, mediaOpt);
+          if (secondTryOpt && !isControlAlreadySelected(secondTryOpt)) {
+            pushTrace(\`二次确认点击媒体模式子项: \${describeElementShort(secondTryOpt)}\`);
+            await smartHardwareOrDomClick(secondTryOpt, useCdp);
+            await sleep(380);
+            controls = queryAllOpenOverlayControls();
+          }
+        }
+      } else if (inputEl) {
+        // 兜底：若设置胶囊面板内无图/视切换项，检查底部输入栏旁是否有独立的「图片/视频」切换按钮
+        const ir = inputEl.getBoundingClientRect();
+        const barBtns = queryAllDeep('button, mat-button-toggle, [role="tab"], [role="button"]').filter((b) => {
+          if (!isVisibleBox(b, 20, 16) || b === modeBtn || isInsideSidenav(b) || isGlobalHeaderOrAccountControl(b)) return false;
+          const br = b.getBoundingClientRect();
+          return Math.abs((br.top + br.height / 2) - (ir.top + ir.height / 2)) < 135;
+        });
+        const barModeOpt = pickBestMediaModeOption(barBtns, wantImage, modeBtn);
+        if (barModeOpt) {
+          pushTrace(\`点击底部输入栏独立模式切换项: \${describeElementShort(barModeOpt)}\`);
+          await smartHardwareOrDomClick(barModeOpt, useCdp);
+          await sleep(400);
+          controls = queryAllOpenOverlayControls();
+        }
       }
     }
 
@@ -3925,8 +4028,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return bestEl;
     };
 
-    if (aspectRatio && beforeInfo.ratio !== aspectRatio) {
-      // 若上一步点击把整个菜单关掉了，重新点开一次设置触发器以设置 16:9 画幅
+    const midModeBtn = autoFindModeCapsuleButton(autoFindInput(bindings.input) || inputEl, bindings.modeBtn);
+    const midInfo = detectCapsuleMediaAndRatio(midModeBtn || modeBtn);
+    if (aspectRatio && (beforeInfo.mode !== targetMode || midInfo.ratio !== aspectRatio)) {
+      // 若上一步切换图片/视频后菜单自动收起或重绘，重新点开一次设置触发器以锁定目标画幅（如 9:16）
       if (controls.length === 0) {
         const freshModeBtn = autoFindModeCapsuleButton(inputEl, bindings.modeBtn);
         if (freshModeBtn) {
@@ -6271,7 +6376,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         } else if (!msg.isExtend && (msg.exitDetailOnNewAct || isVideoDetailEditorView(bindings) || isImageDetailEditorView())) {
           const exited = await exitVideoDetailIfTrapped(bindings, useCdp);
           if (exited && expectedMediaType) {
-            await autoSwitchFlowMediaMode(bindings, expectedMediaType, msg.aspectRatio || '16:9', null, useCdp);
+            await autoSwitchFlowMediaMode(bindings, expectedMediaType, msg.aspectRatio || '16:9', msg.recordedModeMacro || null, useCdp);
           }
         }
 
@@ -6290,10 +6395,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
 
-        // 微步 1：前置模式硬门禁检查（非延长镜头前严禁跨模式错发！）
-        const currentModeBtn = autoFindModeCapsuleButton(inputEl, bindings.modeBtn);
-        const currentDetectedMode = detectCapsuleMediaAndRatio(currentModeBtn);
+        // 微步 1（v7.4.1 全入口自适应切模 + 硬门禁双保险）：无论通过分步按钮、单步执行、断点续跑还是风控刷新后重跑进入，只要检测到图片/视频模式或已知画幅不符，先全自动切换！
+        let currentModeBtn = autoFindModeCapsuleButton(inputEl, bindings.modeBtn);
+        let currentDetectedMode = detectCapsuleMediaAndRatio(currentModeBtn);
         if (!msg.isExtend && expectedMediaType) {
+          const needAutoModeSwitch =
+            (currentDetectedMode.mode !== 'unknown' && currentDetectedMode.mode !== expectedMediaType) ||
+            (currentDetectedMode.ratio !== 'unknown' && Boolean(msg.aspectRatio) && currentDetectedMode.ratio !== msg.aspectRatio);
+          if (needAutoModeSwitch) {
+            pushTrace(\`检测到当前胶囊为 \${currentDetectedMode.mode}·\${currentDetectedMode.ratio}，自动切换至目标 \${expectedMediaType}·\${msg.aspectRatio || '16:9'}...\`);
+            await autoSwitchFlowMediaMode(
+              bindings,
+              expectedMediaType,
+              msg.aspectRatio || '16:9',
+              msg.recordedModeMacro || null,
+              useCdp
+            );
+            await sleep(260);
+            inputEl = autoFindInput(bindings.input) || inputEl;
+            currentModeBtn = autoFindModeCapsuleButton(inputEl, bindings.modeBtn);
+            currentDetectedMode = detectCapsuleMediaAndRatio(currentModeBtn);
+          }
           const preGate = verifyModeSafetyGate(expectedMediaType, bindings);
           if (!preGate.safe) {
             pushTrace('❌ ' + preGate.error);
@@ -7724,13 +7846,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       </div>
     </div>
 
-    <!-- 分步硬锁双按钮 -->
+    <!-- 分步自动切模双按钮 -->
     <div class="grid2" id="stage-buttons-box">
-      <button id="btn-run-ing-only" class="stage-img" title="在网页处于目标画幅【图片】模式时点此，硬锁图片模式批量生成全部参考基准图并记指纹">
-        ① 仅跑参考图 (硬锁生图)
+      <button id="btn-run-ing-only" class="stage-img" title="自动切换网页至目标画幅【图片】模式，批量生成全部参考基准图并锁定 URL 指纹">
+        ① 仅跑参考图 (自动切图)
       </button>
-      <button id="btn-run-vid-only" class="stage-vid" title="在网页处于目标画幅【视频·15s】模式时点此，硬锁视频模式自动挂图跑完全片分镜">
-        ② 仅跑全片视频 (硬锁视频)
+      <button id="btn-run-vid-only" class="stage-vid" title="自动切换网页至目标画幅【视频·15s】模式，自动挂图跑完全片分镜">
+        ② 仅跑全片视频 (自动切视)
       </button>
     </div>
 
@@ -8659,12 +8781,12 @@ function refreshQueueDropdownLabels() {
   selQueue.options[1].textContent = \`视图：② 分镜视频 (\${shotLen}镜)\`;
   if (btnRunIngOnly) {
     btnRunIngOnly.textContent = ingLen > 0
-      ? \`① 仅跑参考图 (\${ingLen}张 · 硬锁生图)\`
+      ? \`① 仅跑参考图 (\${ingLen}张 · 自动切图)\`
       : '① 零参考图模式 (免生图)';
     btnRunIngOnly.disabled = ingLen === 0;
     btnRunIngOnly.style.opacity = ingLen === 0 ? '0.45' : '1';
   }
-  btnRunVidOnly.textContent = \`② 仅跑全片视频 (\${shotLen}镜 · 硬锁视频)\`;
+  btnRunVidOnly.textContent = \`② 仅跑全片视频 (\${shotLen}镜 · 自动切视)\`;
   if (ingLen === 0 && queueMode === 'ingredients') {
     queueMode = 'shots';
     selQueue.value = 'shots';
@@ -8788,6 +8910,12 @@ function applyIncomingProjectLive(newProj, sourceTag) {
   if (project.aspectRatio) {
     const selAsp = document.getElementById('sel-aspect');
     if (selAsp) selAsp.value = project.aspectRatio === '9:16' ? '9:16' : '16:9';
+  }
+  if (!isSameProj) {
+    const hasIngs = Array.isArray(project.ingredients) && project.ingredients.length > 0;
+    queueMode = hasIngs ? 'ingredients' : 'shots';
+    const selQ = document.getElementById('sel-queue-type');
+    if (selQ) selQ.value = queueMode;
   }
   refreshQueueDropdownLabels();
   renderUI();
@@ -9129,10 +9257,16 @@ document.getElementById('btn-save-json').onclick = () => {
     const raw = document.getElementById('ta-json').value.trim().replace(/^\`\`\`(?:json)?/i, '').replace(/\`\`\`$/i, '');
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed.shots)) throw new Error('缺少 shots 数组');
+    const rpAspect = String((parsed.renderPlan && parsed.renderPlan.aspectRatioId) || parsed.aspectRatio || '');
+    const firstShotPrompt = String((parsed.shots[0] && (parsed.shots[0].flowPromptEn || parsed.shots[0].promptEn)) || '');
+    const firstIngPrompt = String((parsed.ingredients && parsed.ingredients[0] && (parsed.ingredients[0].imagePromptEn || parsed.ingredients[0].promptEn)) || '');
+    const isPortrait916 =
+      rpAspect.includes('9-16') || rpAspect.includes('9:16') ||
+      firstShotPrompt.includes('9:16') || firstIngPrompt.includes('9:16');
     project = {
       projectId: parsed.projectId || parsed.title || 'custom-proj',
       title: parsed.title || '导入工程',
-      aspectRatio: (parsed.shots[0] && parsed.shots[0].flowPromptEn && parsed.shots[0].flowPromptEn.includes('9:16')) ? '9:16' : '16:9',
+      aspectRatio: isPortrait916 ? '9:16' : '16:9',
       totalDurationSec: parsed.totalDurationSec || 60,
       ingredients: (parsed.ingredients || []).map((i, idx) => ({
         id: i.id,
@@ -9163,9 +9297,14 @@ document.getElementById('btn-save-json').onclick = () => {
     lastGeneratedVideoUrl = '';
     persistLearnedIngUrls();
     persistCheckpointLedger();
+    const selAsp = document.getElementById('sel-aspect');
+    if (selAsp) selAsp.value = project.aspectRatio === '9:16' ? '9:16' : '16:9';
+    queueMode = (project.ingredients && project.ingredients.length > 0) ? 'ingredients' : 'shots';
+    const selQueue = document.getElementById('sel-queue-type');
+    if (selQueue) selQueue.value = queueMode;
     document.getElementById('import-box').style.display = 'none';
     refreshQueueDropdownLabels();
-    appendFlightLog('OK', 'PROJ', '✅ 已载入新剧本工程：' + project.title);
+    appendFlightLog('OK', 'PROJ', \`✅ 已载入新剧本工程：《\${project.title}》（已自动同步画幅 \${project.aspectRatio} · \${project.ingredients.length} 张参考图 + \${project.shots.length} 镜视频）\`);
     renderUI();
   } catch (err) {
     appendFlightLog('ERR', 'PROJ', 'JSON 格式有误：' + err.message);
@@ -9563,6 +9702,9 @@ async function executeSingleItem(tab, bindings, macros, itemMode, item, idx, ste
   setMicroStepVisual(effectiveIsExtend || autoPickIngredients ? 'prep_context' : 'fill_prompt', 'active');
 
   const knownIngredientUrls = Object.values(learnedIngredientUrls || {}).filter(Boolean);
+  const recordedModeMacro = expectedMediaType === 'image'
+    ? ((macros && macros.switchToImage) || null)
+    : ((macros && macros.switchToVideo) || null);
 
   let resp = await sendTabMsgReliable(tab.id, {
     type: 'RUN_STEP',
@@ -9574,6 +9716,7 @@ async function executeSingleItem(tab, bindings, macros, itemMode, item, idx, ste
     skipExtendClick: skipExtendClick || (rawIsExtend && extendMode === 'pause_before_extend'),
     extendMode,
     extendMacro: macros.clickExtend || null,
+    recordedModeMacro,
     exitDetailOnNewAct,
     autoPickIngredients,
     targetIngredients,
@@ -9598,6 +9741,7 @@ async function executeSingleItem(tab, bindings, macros, itemMode, item, idx, ste
       isExtend: effectiveIsExtend,
       extendMode,
       extendMacro: macros.clickExtend || null,
+      recordedModeMacro,
       exitDetailOnNewAct: false,
       autoPickIngredients: false,
       targetIngredients: [],
@@ -10194,11 +10338,56 @@ if (btnRequeueFastSuspects) {
   };
 }
 
-// 断点续跑按钮：直接跳到当前队列第一个未完成或失败的条目继续跑，绝不重复消耗点数！
+// v7.4.1 统一前置模式与画幅自动切换器（供分步生图、分步生视频、断点续跑与全链路共用）
+async function ensureStageFlowModeReady(tab, targetMode, stageLabel) {
+  if (!tab || !tab.id || !tab.url) return true;
+  const ready = await ensureContentAgentReady(tab.id);
+  if (!ready) return false;
+  const host = new URL(tab.url).hostname;
+  const bindings = await getBindingsForHost(host);
+  const macros = await getMacrosForHost(host);
+  const aspectRatio = (document.getElementById('sel-aspect') && document.getElementById('sel-aspect').value) || project.aspectRatio || '16:9';
+  const useCdp = isCdpEnabled();
+  const macroSteps = targetMode === 'image' ? (macros.switchToImage || null) : (macros.switchToVideo || null);
+
+  setMicroStepVisual('mode_gate', 'active');
+  appendFlightLog('INFO', 'MODE', \`\${targetMode === 'image' ? '🎨' : '🎬'} [\${stageLabel}] 正在自动确认/切换【\${targetMode === 'image' ? '图片' : '视频'} · \${aspectRatio}】模式...\`);
+  const sw = await sendTabMsgReliable(tab.id, {
+    type: 'SWITCH_FLOW_MODE',
+    targetMode,
+    aspectRatio,
+    bindings,
+    recordedMacro: macroSteps,
+    useCdp
+  });
+  await sleep(360);
+  const det = (sw && sw.detected) || { mode: 'unknown', ratio: 'unknown', rawText: '' };
+  updateTelemetryHUD({ detectedMode: det });
+
+  const oppositeMode = targetMode === 'image' ? 'video' : 'image';
+  const modeWrong = det.mode === oppositeMode;
+  const ratioWrong = det.ratio !== 'unknown' && det.ratio !== aspectRatio;
+  if (modeWrong || ratioWrong) {
+    const reasonText = modeWrong
+      ? \`网页当前仍处于【\${det.mode === 'video' ? '视频' : '图片'}模式 (\${det.rawText})】，请切至\${targetMode === 'image' ? '图片' : '视频'}模式（或用上方🔴示教录制一次）\`
+      : \`当前画幅仍为【\${det.ratio} (\${det.rawText})】而非目标 \${aspectRatio}\`;
+    const decision = await promptErrorRecoveryAction({
+      itemUid: \`\${targetMode}_mode_switch\`,
+      itemLabel: stageLabel,
+      microStep: 'mode_gate',
+      errorCode: modeWrong ? 'MODE_MISMATCH' : 'RATIO_MISMATCH',
+      errorMessage: reasonText
+    });
+    if (!autoRunning || decision === 'abort') return false;
+  }
+  return true;
+}
+
+// 断点续跑按钮：自动按当前队列切换图/视模式，直接跳到第一个未完成或失败的条目继续跑，绝不重复消耗点数！
 btnResumeCheckpoint.onclick = async () => {
   if (autoRunning) return;
   const tab = await getSelectedTab();
-  if (!tab || !tab.id) return;
+  if (!tab || !tab.id || !tab.url) return;
   const stats = getCheckpointStatsForQueue(queueMode);
   if (stats.firstPendingIdx < 0) return;
 
@@ -10208,6 +10397,16 @@ btnResumeCheckpoint.onclick = async () => {
   runStartedAtMs = Date.now();
   setRunningButtonsUI(true, \`断点续跑 #\${cursor + 1}\`);
   appendFlightLog('INFO', 'CKPT', \`▶️ 从断点 #\${cursor + 1} 恢复自动运行（锁定标签 #\${tab.id} · 自动跳过前序已完成项）...\`);
+
+  const pendingItem = getActiveQueue()[cursor];
+  const isPendingExtend = queueMode === 'shots' && pendingItem && pendingItem.flowAction === 'EXTEND_10S';
+  if (!isPendingExtend) {
+    const okMode = await ensureStageFlowModeReady(tab, queueMode === 'ingredients' ? 'image' : 'video', \`断点续跑 #\${cursor + 1}\`);
+    if (!autoRunning || !okMode) {
+      stopAllActiveRuns('');
+      return;
+    }
+  }
 
   const done = await runQueueLoop(queueMode, { skipAlreadyDone: true, lockedTab: tab });
   autoRunning = false;
@@ -10220,7 +10419,7 @@ btnResumeCheckpoint.onclick = async () => {
   }
 };
 
-// 分步稳妥按钮 ①：仅批量跑参考图片（硬锁图片模式，每张严格只生 1 次即停止）
+// 分步稳妥按钮 ①：自动切入图片模式 + 批量跑全部参考图片（每张严格只生 1 次即停止）
 btnRunIngOnly.onclick = async () => {
   if (autoRunning) return;
   const tab = await getSelectedTab();
@@ -10234,6 +10433,11 @@ btnRunIngOnly.onclick = async () => {
   const ingStats = getCheckpointStatsForQueue('ingredients');
   cursor = ingStats.firstPendingIdx >= 0 ? ingStats.firstPendingIdx : 0;
   setRunningButtonsUI(true, '阶段① 参考基准图');
+  const okMode = await ensureStageFlowModeReady(tab, 'image', '阶段① 切换图片模式');
+  if (!autoRunning || !okMode) {
+    stopAllActiveRuns('');
+    return;
+  }
   const done = await runQueueLoop('ingredients', {
     skipAlreadyDone: ingStats.doneCount > 0 && ingStats.doneCount < ingStats.totalCount,
     lockedTab: tab
@@ -10243,12 +10447,11 @@ btnRunIngOnly.onclick = async () => {
   detachCdpCleanly(tab.id);
   setRunningButtonsUI(false, '');
   if (done) {
-    const asp = (document.getElementById('sel-aspect') && document.getElementById('sel-aspect').value) || '9:16';
-    appendFlightLog('OK', 'FINISH', \`🎉 全部参考基准图已生成完毕并锁定 URL 指纹！现在可切到【视频·\${asp}·15秒】点「② 仅跑全片视频」！\`);
+    appendFlightLog('OK', 'FINISH', '🎉 全部参考基准图已生成完毕并锁定 URL 指纹！现在直接点「② 仅跑全片视频」即可自动切回视频模式开跑！');
   }
 };
 
-// 分步稳妥按钮 ②：仅批量跑全片分镜视频（硬锁视频模式，自动按指纹挂图+进详情延长）
+// 分步稳妥按钮 ②：自动切入视频模式 + 批量跑全片分镜视频（自动按指纹挂图+进详情延长）
 btnRunVidOnly.onclick = async () => {
   if (autoRunning) return;
   const tab = await getSelectedTab();
@@ -10261,13 +10464,18 @@ btnRunVidOnly.onclick = async () => {
     cursor = shotStats.firstPendingIdx >= 0 ? shotStats.firstPendingIdx : 0;
   }
   const firstShot = project.shots[cursor];
+  setRunningButtonsUI(true, '阶段② 分镜视频');
   if (!firstShot || firstShot.flowAction !== 'EXTEND_10S') {
     const host = new URL(tab.url).hostname;
     const bindings = await getBindingsForHost(host);
     await sendTabMsgReliable(tab.id, { type: 'EXIT_DETAIL_IF_TRAPPED', bindings, useCdp: isCdpEnabled() });
+    const okMode = await ensureStageFlowModeReady(tab, 'video', '阶段② 切换视频模式');
+    if (!autoRunning || !okMode) {
+      stopAllActiveRuns('');
+      return;
+    }
   }
   lastMountedIngKey = '';
-  setRunningButtonsUI(true, '阶段② 分镜视频');
   const done = await runQueueLoop('shots', {
     skipAlreadyDone: shotStats.doneCount > 0 && shotStats.doneCount < shotStats.totalCount,
     lockedTab: tab

@@ -1747,8 +1747,60 @@ export default function App() {
         const isResuming = Boolean(data.resumingExisting ?? session.resumingExisting);
 
         Promise.all(session.pendingPromises)
-          .then(async (importedItems) => {
+          .then(async (rawImportedItems) => {
             setExtBridgeStatus((prev) => ({ ...prev, harvestRunning: false }));
+            let importedItems = [...rawImportedItems];
+            // v7.4.3 若长耗时收片期间后台工作台标签页曾被 Chrome 内存节省程序冻结/唤醒导致内存只收到部分分片，
+            // 立即从扩展 Service Worker 直写落盘的本地 /api/hub/harvest-cache/list 持久仓无损补齐全部 27/36 镜！
+            if (importedItems.length < Math.max(1, session.expectedFullTotal)) {
+              try {
+                const diskResp = await fetch(
+                  `/api/hub/harvest-cache/list?projectId=${encodeURIComponent(projectRef.current.projectId)}`,
+                  { cache: 'no-store' }
+                );
+                if (diskResp.ok) {
+                  const diskData = (await diskResp.json()) as {
+                    ok?: boolean;
+                    hasCache?: boolean;
+                    manifest?: {
+                      projectId: string;
+                      topology: VideoImportTopology;
+                      clips: Array<{
+                        clipId?: string;
+                        assignedTargetId: string;
+                        fileName: string;
+                        storedFile: string;
+                        naturalDurationSec: number;
+                        width: number;
+                        height: number;
+                        savedAtMs: number;
+                      }>;
+                    } | null;
+                  };
+                  if (diskData.ok && diskData.hasCache && diskData.manifest && diskData.manifest.clips.length > 0) {
+                    const haveTargets = new Set(importedItems.map((it) => it.assignedTargetId));
+                    for (let idx = 0; idx < diskData.manifest.clips.length; idx++) {
+                      const c = diskData.manifest.clips[idx];
+                      if (!haveTargets.has(c.assignedTargetId)) {
+                        importedItems.push({
+                          id: c.clipId || `vid_diskcache_${c.savedAtMs}_${idx}`,
+                          fileName: c.fileName,
+                          objectUrl: `/api/hub/harvest-cache/file?projectId=${encodeURIComponent(
+                            diskData.manifest.projectId
+                          )}&file=${encodeURIComponent(c.storedFile)}&v=${c.savedAtMs}`,
+                          naturalDurationSec: c.naturalDurationSec,
+                          width: c.width,
+                          height: c.height,
+                          assignedTargetId: c.assignedTargetId,
+                        });
+                      }
+                    }
+                  }
+                }
+              } catch {
+                // ignore static mode
+              }
+            }
             if (importedItems.length === 0 && videoItemsRef.current.length === 0) {
               setAutopilotState((prev) =>
                 prev.running
@@ -1805,6 +1857,8 @@ export default function App() {
                 ? `已断点补齐并集齐全部 ${finalCount} 条成片，音画微变速对齐完成，正在自动启动合成导出...`
                 : `已全自动导入 ${finalCount} 条 Google Flow 成片并完成音画微变速对齐，正在自动启动合成导出...`,
             });
+            // v7.4.3 等待一帧确保 React 提交最新 videoItems 与 alignmentPlansRef，杜绝挂载首帧空引用竞态！
+            await new Promise((r) => setTimeout(r, 90));
             setAutoSynthesisTrigger({
               runId: Date.now(),
               mode: finalExportMode,

@@ -1633,12 +1633,13 @@ export function splitFullNarrationAudioBufferToShots(
     const objectUrl = URL.createObjectURL(wavBlob);
     const padIdx = String(shot.globalIndex || idx + 1).padStart(2, '0');
 
+    const effectiveShotId = shot.id || `shot-${shot.globalIndex || idx + 1}`;
     return {
-      id: `nar-split-${shot.id}-${Date.now()}-${idx}`,
+      id: `nar-split-${effectiveShotId}-${Date.now()}-${idx}`,
       fileName: `${baseStem}_镜${padIdx}.wav`,
       objectUrl,
       durationSec: shotBuf.duration,
-      assignedShotId: shot.id,
+      assignedShotId: effectiveShotId,
       audioBuffer: shotBuf,
     };
   });

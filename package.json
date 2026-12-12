@@ -1,7 +1,7 @@
 {
   "name": "flow-studio",
   "private": true,
-  "version": "7.4.2",
+  "version": "7.4.3",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

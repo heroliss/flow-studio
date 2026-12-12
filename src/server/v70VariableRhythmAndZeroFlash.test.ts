@@ -469,7 +469,7 @@ test('v7.0.3 single-source version sync (zero stale v6.8/v6.9.0/127.0.2.1) & per
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
     version: string;
   };
-  assert.equal(pkg.version, '7.4.2');
+  assert.equal(pkg.version, '7.4.3');
   assert.equal(FLOW_STUDIO_VERSION, pkg.version);
 
   // 1. Verify zero 127.0.2.1 typo or hardcoded stale server/header versions
@@ -1089,7 +1089,7 @@ test('v7.3.0 hybrid variable-rhythm + 15s-25s+ video continuation (EXTEND_10S): 
 });
 
 test('v7.4.0 DEFAULT_V74_RELATIVITY_300S_BUNDLE: 37 shots / 25 hybrid extended Flow takes, pure geometric physics decoupling, 300.000s WAV zero-RMS silence-canyon split & 37-card ladder harvest', () => {
-  assert.equal(FLOW_STUDIO_VERSION, '7.4.2');
+  assert.equal(FLOW_STUDIO_VERSION, '7.4.3');
   assert.ok(
     BUILTIN_DEMO_BUNDLES.some((b) => b.id === 'demo-cosmos-relativity-v74-300s'),
     'DEFAULT_V74_RELATIVITY_300S_BUNDLE must be registered in BUILTIN_DEMO_BUNDLES'
@@ -1254,7 +1254,7 @@ test('v7.4.1 universal Image<->Video auto-switching across all 5 launch buttons,
   const sidepanelHtml = files.find((f) => f.path === 'sidepanel.html')?.content || '';
   const manifestJson = JSON.parse(files.find((f) => f.path === 'manifest.json')?.content || '{}');
 
-  assert.equal(manifestJson.version, '7.4.2');
+  assert.equal(manifestJson.version, '7.4.3');
   assert.ok(contentJs.includes('const pickBestMediaModeOption = (candidates, targetIsImage, excludeEl) =>'), 'scored media mode picker present');
   assert.ok(contentJs.includes('unwrapClickableToggleTarget'), 'unwraps mat-button-toggle inner button');
   assert.ok(contentJs.includes('const needAutoModeSwitch ='), 'RUN_STEP self-heals mismatched Image/Video mode before safety gate');

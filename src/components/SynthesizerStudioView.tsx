@@ -1302,7 +1302,10 @@ export const SynthesizerStudioView: React.FC<SynthesizerStudioViewProps> = ({
         throw new Error(wavUpJson.error || '上传混音母带至本地中枢失败');
       }
 
-      // 阶段 2/5 (10% -> 25%)：读取最新 videoItemsRef.current 并逐镜展示移交进度
+      // 阶段 2/5 (10% -> 25%)：读取最新 videoItemsRef.current 并逐镜展示移交进度（含 v7.4.3 后台冻结丢片自愈与零画面硬拦截！）
+      if (videoItemsRef.current.length > 0 && !alignmentPlansRef.current.some((p) => p.hasRealVideo)) {
+        await new Promise((r) => setTimeout(r, 120));
+      }
       const uploadedVideoTempIds = new Map<string, string>();
       const activePlans = alignmentPlansRef.current;
       const latestVideos = videoItemsRef.current;
@@ -1313,6 +1316,42 @@ export const SynthesizerStudioView: React.FC<SynthesizerStudioViewProps> = ({
             .map((p) => p.videoItemId!)
         )
       );
+
+      let hasDiskCachedClipsFallback = false;
+      if (referencedIds.length < activePlans.length) {
+        try {
+          const cacheCheckResp = await fetch(
+            `/api/hub/harvest-cache/list?projectId=${encodeURIComponent(project.projectId)}`,
+            { cache: 'no-store' }
+          );
+          if (cacheCheckResp.ok) {
+            const cacheData = (await cacheCheckResp.json()) as {
+              ok?: boolean;
+              hasCache?: boolean;
+              manifest?: { clips?: unknown[] } | null;
+            };
+            const diskCnt = cacheData.manifest?.clips?.length || 0;
+            if (cacheData.ok && cacheData.hasCache && diskCnt > 0) {
+              hasDiskCachedClipsFallback = true;
+              appendLocalLog(
+                2,
+                '挂载磁盘原片仓',
+                15,
+                `⚡ 检测到本地持久仓已存有 ${diskCnt} 条已收分镜原片，将由 FFmpeg 直接读取本地原片补齐画面！`,
+                true
+              );
+            }
+          }
+        } catch {
+          // ignore offline probe
+        }
+      }
+
+      if (referencedIds.length === 0 && !hasDiskCachedClipsFallback) {
+        throw new Error(
+          `当前工作台尚未挂载任何真实分镜视频（0/${project.shots.length} 镜有画面），已自动拦截导出纯黑底无画面视频！请先点击「从 Google Flow 一键收片回传」后再合成。`
+        );
+      }
 
       for (let idx = 0; idx < referencedIds.length; idx++) {
         if (renderAbortFlagRef.current) return false;
@@ -1327,41 +1366,56 @@ export const SynthesizerStudioView: React.FC<SynthesizerStudioViewProps> = ({
           `正在移交分镜原片 ${idx + 1}/${referencedIds.length}（${vItem.fileName}）...`,
           idx === 0 || idx === referencedIds.length - 1 || (idx + 1) % 5 === 0
         );
-        const blobResp = await fetch(vItem.objectUrl);
-        const vidBuf = await blobResp.arrayBuffer();
-        const extMatch = vItem.fileName.match(/\.([a-zA-Z0-9]{2,5})$/);
-        const ext = extMatch ? extMatch[1].toLowerCase() : 'mp4';
-        const upResp = await fetch(`/api/hub/upload-temp?ext=${encodeURIComponent(ext)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/octet-stream' },
-          body: vidBuf,
-        });
-        const upJson = (await upResp.json()) as { ok?: boolean; tempId?: string; error?: string };
-        if (!upResp.ok || !upJson.tempId) {
-          throw new Error(upJson.error || `上传第 ${idx + 1} 条分镜视频失败`);
-        }
-        uploadedVideoTempIds.set(vidId, upJson.tempId);
-        // v7.0.3 顺带写入本地分镜持久仓（若此前尚未持久化，后续即使刷新或重启服务也能零重收秒级重调音量出片）
-        if (!vItem.objectUrl.includes('/api/hub/harvest-cache/file') && vItem.assignedTargetId) {
-          const qs = new URLSearchParams({
-            projectId: project.projectId,
-            clipId: vItem.id,
-            targetId: vItem.assignedTargetId,
-            fileName: vItem.fileName,
-            topology: vItem.assignedTargetId.startsWith('act-')
-              ? 'per_act'
-              : vItem.assignedTargetId === 'full'
-              ? 'single_full'
-              : 'per_shot',
-            durationSec: String(vItem.naturalDurationSec || 8),
-            width: String(vItem.width || 720),
-            height: String(vItem.height || 1280),
-          });
-          void fetch(`/api/hub/harvest-cache/save?${qs.toString()}`, {
+        try {
+          const blobResp = await fetch(vItem.objectUrl);
+          if (!blobResp.ok) throw new Error(`HTTP ${blobResp.status}`);
+          const vidBuf = await blobResp.arrayBuffer();
+          if (vidBuf.byteLength < 64) throw new Error('empty_video_blob');
+          const extMatch = vItem.fileName.match(/\.([a-zA-Z0-9]{2,5})$/);
+          const ext = extMatch ? extMatch[1].toLowerCase() : 'mp4';
+          const upResp = await fetch(`/api/hub/upload-temp?ext=${encodeURIComponent(ext)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/octet-stream' },
             body: vidBuf,
-          }).catch(() => {});
+          });
+          const upJson = (await upResp.json()) as { ok?: boolean; tempId?: string; error?: string };
+          if (!upResp.ok || !upJson.tempId) {
+            throw new Error(upJson.error || `上传第 ${idx + 1} 条分镜视频失败`);
+          }
+          uploadedVideoTempIds.set(vidId, upJson.tempId);
+          // v7.0.3 顺带写入本地分镜持久仓
+          if (!vItem.objectUrl.includes('/api/hub/harvest-cache/file') && vItem.assignedTargetId) {
+            const qs = new URLSearchParams({
+              projectId: project.projectId,
+              clipId: vItem.id,
+              targetId: vItem.assignedTargetId,
+              fileName: vItem.fileName,
+              topology: vItem.assignedTargetId.startsWith('act-')
+                ? 'per_act'
+                : vItem.assignedTargetId === 'full'
+                ? 'single_full'
+                : 'per_shot',
+              durationSec: String(vItem.naturalDurationSec || 8),
+              width: String(vItem.width || 720),
+              height: String(vItem.height || 1280),
+            });
+            void fetch(`/api/hub/harvest-cache/save?${qs.toString()}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/octet-stream' },
+              body: vidBuf,
+            }).catch(() => {});
+          }
+        } catch (clipFetchErr) {
+          if (!hasDiskCachedClipsFallback) {
+            throw clipFetchErr;
+          }
+          appendLocalLog(
+            2,
+            '磁盘持久仓直读',
+            pct,
+            `第 ${idx + 1} 镜浏览器内存句柄已释放，自动切换本地持久仓原片直连压制...`,
+            true
+          );
         }
       }
 
@@ -1432,6 +1486,8 @@ export const SynthesizerStudioView: React.FC<SynthesizerStudioViewProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          projectId: project.projectId,
+          requireRealVideos: true,
           projectTitle: project.title,
           width: targetW,
           height: targetH,

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Flow Studio · Gemini操盘手×Google Flow×Win11全自动制片枢纽 (v7.4.2)",
-  "version": "7.4.2",
+  "name": "Flow Studio · Gemini操盘手×Google Flow×Win11全自动制片枢纽 (v7.4.3)",
+  "version": "7.4.3",
   "description": "打通 Gemini 聊天框一键接单、Win11 本地 FFmpeg 中枢同步、Google Flow 全自动挂图续镜、防403实时续签收片与状态双向回传闭环",
   "permissions": [
     "sidePanel",
@@ -22,7 +22,7 @@
     "default_path": "sidepanel.html"
   },
   "action": {
-    "default_title": "打开 Flow Studio v7.4.2 全链路自动制片与防403收片侧边栏"
+    "default_title": "打开 Flow Studio v7.4.3 全链路自动制片与防403收片侧边栏"
   },
   "content_scripts": [
     {

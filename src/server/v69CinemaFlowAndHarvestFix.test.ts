@@ -62,7 +62,7 @@ test('v6.9 Chrome extension enforces cleanUrl cryptographic object-path check, c
   assert.ok(contentJs.includes('foundSoFar: discovered.length'));
   assert.ok(!contentJs.includes('if (cardKeySig && prev.cardKeySig && cardKeySig === prev.cardKeySig) return true;'));
   assert.ok(!bgJs.includes('Object.values(ckSt)[0]'));
-  assert.ok(bgJs.includes('urlAgeMs > 52000'));
+  assert.ok(bgJs.includes('REFRESH_FLOW_CLIP_URL') && bgJs.includes('/api/hub/harvest-cache/save?'));
   assert.ok(spJs.includes('检测到 Google Flow 云端仍有在途渲染卡片'));
   assert.ok(spJs.includes('triggerHarvestToStudioNow(null, true)'));
 

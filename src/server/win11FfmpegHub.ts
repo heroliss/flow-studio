@@ -26,6 +26,8 @@ export interface FfmpegSegmentPlanPayload {
 }
 
 export interface FfmpegMasterRenderRequest {
+  projectId?: string;
+  requireRealVideos?: boolean;
   projectTitle: string;
   width: number;
   height: number;
@@ -1998,12 +2000,93 @@ export async function renderMasterMp4WithLocalFfmpeg(
             },
           ];
 
+    // 0.9 v7.4.3 磁盘持久仓零丢帧直连兜底：当浏览器后台标签页被省电冻结/丢弃导致前端未上传临时分镜 (videoTempId 为空) 时，
+    // 直接从本地 output/_harvested_clips/<projectId>/ 持久仓按分镜 ID 或序号挂载原片，彻底杜绝合成出 #0D1322 无画面黑底空视频！
+    const resolveDiskCachedManifestForJob = (): CachedHarvestProjectManifest | null => {
+      if (req.projectId) {
+        const exact = listHarvestedClipsFromDiskCache(projectRootDir, req.projectId);
+        if (exact && exact.clips.length > 0) return exact;
+      }
+      if (segments.length > 1) {
+        try {
+          const cacheRoot = getHarvestedClipsCacheRootDir(projectRootDir);
+          const dirs = fs
+            .readdirSync(cacheRoot, { withFileTypes: true })
+            .filter((d) => d.isDirectory())
+            .map((d) => {
+              const mPath = path.join(cacheRoot, d.name, 'manifest.json');
+              let mtime = 0;
+              try {
+                mtime = fs.statSync(mPath).mtimeMs;
+              } catch {
+                mtime = 0;
+              }
+              return { name: d.name, mtime };
+            })
+            .filter((d) => d.mtime > 0)
+            .sort((a, b) => b.mtime - a.mtime);
+          for (const d of dirs) {
+            const cand = listHarvestedClipsFromDiskCache(projectRootDir, d.name);
+            if (cand && cand.clips.length === segments.length) {
+              return cand;
+            }
+          }
+        } catch {
+          // ignore cache scan errors
+        }
+      }
+      return null;
+    };
+
+    const diskFallbackManifest = segments.some((s) => !s.videoTempId || !resolveTempUploadedPath(s.videoTempId))
+      ? resolveDiskCachedManifestForJob()
+      : null;
+
+    const resolveSegmentSourceVideoPath = (seg: FfmpegSegmentPlanPayload, segIdx: number): string | null => {
+      const fromTemp = seg.videoTempId ? resolveTempUploadedPath(seg.videoTempId) : null;
+      if (fromTemp) return fromTemp;
+      if (!diskFallbackManifest || diskFallbackManifest.clips.length === 0) return null;
+      const posAliasA = `shot-${segIdx + 1}`;
+      const posAliasB = seg.globalIndex ? `shot-${seg.globalIndex}` : posAliasA;
+      const actAlias = `act-${seg.actIndex || 1}`;
+      const hit =
+        (seg.shotId ? diskFallbackManifest.clips.find((c) => c.assignedTargetId === seg.shotId) : undefined) ||
+        diskFallbackManifest.clips.find(
+          (c) => c.assignedTargetId === posAliasA || c.assignedTargetId === posAliasB
+        ) ||
+        (diskFallbackManifest.topology === 'per_act'
+          ? diskFallbackManifest.clips.find((c) => c.assignedTargetId === actAlias)
+          : undefined) ||
+        (diskFallbackManifest.clips.length === segments.length ? diskFallbackManifest.clips[segIdx] : undefined);
+      if (!hit) return null;
+      return resolveHarvestedClipDiskPath(projectRootDir, diskFallbackManifest.projectId, hit.storedFile);
+    };
+
+    const preResolvedSegPaths = segments.map((seg, idx) => resolveSegmentSourceVideoPath(seg, idx));
+    const realResolvedVideoCount = preResolvedSegPaths.filter(Boolean).length;
+    if (req.requireRealVideos && realResolvedVideoCount === 0) {
+      throw new Error(
+        `当前未检测到任何已回传落盘的真实分镜视频（0/${segments.length} 镜有画面），已自动拦截导出无画面黑底视频！请在侧边栏或工作台点击「从 Google Flow 一键收片回传」后再合成。`
+      );
+    }
+    if (diskFallbackManifest && realResolvedVideoCount > 0 && jobRec) {
+      const fromDiskCount = segments.filter(
+        (s, idx) => (!s.videoTempId || !resolveTempUploadedPath(s.videoTempId)) && Boolean(preResolvedSegPaths[idx])
+      ).length;
+      if (fromDiskCount > 0) {
+        pushJobLog(
+          jobRec,
+          `⚡ 磁盘持久仓自愈生效：已直接从 output/_harvested_clips/${diskFallbackManifest.projectId}/ 零损耗挂载 ${fromDiskCount}/${segments.length} 条原片！`
+        );
+      }
+    }
+
     // 1. 预先探测所有源分镜真实时长、原生帧率与音轨（内置 ffprobe 15s 防扫毒超时 + ffmpeg -i 兜底解析）
     const streamInfoCache = new Map<string, ProbedMediaStreamInfo>();
     let detectedSourceFps = 0;
-    for (const seg of segments) {
+    for (let sIdx = 0; sIdx < segments.length; sIdx++) {
       if (jobRec?.cancelled) throw new Error('压制任务已取消');
-      const p = seg.videoTempId ? resolveTempUploadedPath(seg.videoTempId) : null;
+      const p = preResolvedSegPaths[sIdx];
       if (p && !streamInfoCache.has(p)) {
         const info = await probeMediaStreamInfo(p);
         streamInfoCache.set(p, info);
@@ -2059,7 +2142,7 @@ export async function renderMasterMp4WithLocalFfmpeg(
     const resolvedSources: ResolvedSegSourceMeta[] = [];
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i];
-      const srcVideoPath = seg.videoTempId ? resolveTempUploadedPath(seg.videoTempId) : null;
+      const srcVideoPath = preResolvedSegPaths[i] || null;
       if (srcVideoPath) {
         const srcInfo =
           streamInfoCache.get(srcVideoPath) || (await probeMediaStreamInfo(srcVideoPath));

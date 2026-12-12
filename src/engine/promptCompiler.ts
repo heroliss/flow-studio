@@ -1227,9 +1227,12 @@ export function computeAudioVideoAlignment(
   let timelineCursor = 0;
 
   // 预先计算每一镜的目标旁白时长与以声定画槽位时长，供 15s+ 多段 Extend 接续长镜头组按真实声长精确切分连续偏移！
-  const precomputedVoiceMeta = shots.map((shot) => {
+  const precomputedVoiceMeta = shots.map((shot, sIdx) => {
+    const effectiveShotId = shot.id || `shot-${shot.globalIndex || sIdx + 1}`;
     let targetAudioSec = shot.durationSec;
-    const perShotNarration = narrationItems.find((n) => n.assignedShotId === shot.id);
+    const perShotNarration = narrationItems.find(
+      (n) => Boolean(n.assignedShotId) && (n.assignedShotId === effectiveShotId || (shot.id && n.assignedShotId === shot.id))
+    );
     if (perShotNarration && perShotNarration.durationSec > 0.2) {
       targetAudioSec = perShotNarration.durationSec;
     } else if (fullNarration && fullNarration.durationSec > 0.5) {
@@ -1278,7 +1281,11 @@ export function computeAudioVideoAlignment(
     let isInternalExtendSeamToNext = false;
 
     if (topology === 'per_shot') {
-      const directBound = videoItems.find((v) => v.assignedTargetId === shot.id);
+      const posAliasA = `shot-${i + 1}`;
+      const posAliasB = shot.globalIndex ? `shot-${shot.globalIndex}` : posAliasA;
+      const directBound =
+        (shot.id ? videoItems.find((v) => v.assignedTargetId === shot.id) : undefined) ||
+        videoItems.find((v) => v.assignedTargetId === posAliasA || v.assignedTargetId === posAliasB);
       // 检查是否属于一条 15s~25s+ 多段 Extend 无缝接续长镜头组（由首镜绑定整条延长后的合并长视频）
       const takeHasSeparateTrailingBindings =
         parentTake &&
@@ -1472,7 +1479,7 @@ export function computeAudioVideoAlignment(
       : shot.transitionToNext;
 
     plans.push({
-      shotId: shot.id,
+      shotId: shot.id || `shot-${shot.globalIndex || i + 1}`,
       globalIndex: shot.globalIndex,
       actIndex: shot.actIndex,
       scriptDurationSec: shot.durationSec,

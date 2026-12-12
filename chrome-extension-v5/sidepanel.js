@@ -1,5 +1,5 @@
-const SIDEPANEL_VER = '7.4.2';
-const EXPECTED_AGENT_VER = '7.4.2';
+const SIDEPANEL_VER = '7.4.3';
+const EXPECTED_AGENT_VER = '7.4.3';
 const elTopVerBadge = document.getElementById('sp-ver-badge');
 if (elTopVerBadge) elTopVerBadge.textContent = 'v' + SIDEPANEL_VER + ' Gemini×Win11无痕防漏枢纽';
 const DEFAULT_PROJECT = {
@@ -1806,28 +1806,50 @@ document.getElementById('btn-save-json').onclick = () => {
     project = {
       projectId: parsed.projectId || parsed.title || 'custom-proj',
       title: parsed.title || '导入工程',
+      topic: parsed.topic || parsed.title || '',
+      synopsis: parsed.synopsis || '',
       aspectRatio: isPortrait916 ? '9:16' : '16:9',
       totalDurationSec: parsed.totalDurationSec || 60,
+      expectedAudioAssets: parsed.expectedAudioAssets || undefined,
+      voicePlan: parsed.voicePlan || undefined,
+      bgmPlan: parsed.bgmPlan || undefined,
+      renderPlan: parsed.renderPlan || undefined,
       ingredients: (parsed.ingredients || []).map((i, idx) => ({
         id: i.id,
         orderIndex: idx,
         name: i.name,
+        role: i.role || '参考基准',
+        imagePromptEn: i.imagePromptEn || i.promptEn || '',
+        notesZh: i.notesZh || i.promptZh || i.name || '',
         promptEn: i.imagePromptEn || i.promptEn || '',
         promptZh: i.notesZh || i.name || ''
       })),
       shots: parsed.shots.map((s, idx) => ({
+        id: s.id || ('shot-' + (idx + 1)),
         globalIndex: idx + 1,
         actIndex: s.actIndex || 1,
         shotIndexInAct: s.shotIndexInAct || 1,
         flowAction: s.flowAction || 'NEW_15S',
         durationSec: s.durationSec || 10,
         actTitle: s.actTitle || '',
+        visualSummaryZh: s.visualSummaryZh || s.promptZh || '',
+        flowPromptEn: (s.flowPromptEn || s.promptEn || '').replace(/@ING_\d+\s*,?\s*/gi, ''),
         promptEn: (s.flowPromptEn || s.promptEn || '').replace(/@ING_\d+\s*,?\s*/gi, ''),
         promptZh: s.visualSummaryZh || s.promptZh || '',
         narrationZh: s.narrationZh || '',
+        cameraMovement: s.cameraMovement || '平稳推进',
+        shotScale: s.shotScale,
+        rhythmGear: s.rhythmGear,
+        transitionToNext: s.transitionToNext,
         ingredientRefs: (s.ingredientRefs || []).slice(0, 3)
       }))
     };
+    // v7.4.3 侧边栏导入 JSON 时同步推送至本地 Win11 Flow Studio 工作台 (127.0.0.1:3000)，免去两边重复粘贴且确保分镜 ID 与音轨配置 100% 一致！
+    fetch('http://127.0.0.1:3000/api/hub/push-blueprint', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rawJson: raw, source: 'sidepanel-import', autoSynthesizeVoice: false })
+    }).catch(() => {});
     learnedIngredientUrls = {};
     itemRunStates = {};
     lastFailureRecord = null;
